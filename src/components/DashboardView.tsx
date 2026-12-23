@@ -1,0 +1,799 @@
+import { useMemo, useState } from 'react';
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  Cell,
+  Legend,
+  Line,
+  LineChart,
+  Pie,
+  PieChart,
+  ReferenceLine,
+  ResponsiveContainer,
+  Tooltip,
+  XAxis,
+  YAxis,
+} from 'recharts';
+import { BarChart3, ClipboardPlus } from 'lucide-react';
+import {
+  CAMPOS_PUNTOS,
+  MAPA_PUNTOS,
+  PUNTOS_MUESTREO,
+  calcularCumplimiento,
+  evaluarCampo,
+  formatearFechaCorta,
+  formatearHora,
+  obtenerValorLimiteNumerico,
+} from '../ptap/constants';
+import type { AlertaSupervisor, RegistroPTAP } from '../ptap/types';
+
+interface DashboardViewProps {
+  registros: RegistroPTAP[];
+  alertas: AlertaSupervisor[];
+  sincronizacionLista: boolean;
+  onIrARegistrar: () => void;
+  onIrAAlertas: () => void;
+}
+
+type RangoDias = '7' | '14' | '30' | 'todo';
+
+const COLOR_VERDE = '#16A34A';
+const COLOR_AMBAR = '#D97706';
+const COLOR_ROJO = '#DC2626';
+const COLOR_LINEA = '#0F172A';
+
+export function DashboardView({
+  registros,
+  alertas,
+  sincronizacionLista,
+  onIrARegistrar,
+  onIrAAlertas,
+}: DashboardViewProps) {
+  const [rango, setRango] = useState<RangoDias>('14');
+  const [puntoTendencia, setPuntoTendencia] = useState<string>('salida_ptap');
+  const [parametroTendencia, setParametroTendencia] = useState<string>('salida_ptap_turb');
+  const [modoTotalizador, setModoTotalizador] = useState<'delta' | 'acumulado'>('delta');
+
+  const camposTendenciaDelPunto = useMemo(
+    () => CAMPOS_PUNTOS.filter((c) => c.punto === puntoTendencia && Boolean(c.tipo)),
+    [puntoTendencia]
+  );
+
+  const campoActivo = useMemo(() => {
+    const exacto = camposTendenciaDelPunto.find((c) => c.id === parametroTendencia);
+    return exacto ?? camposTendenciaDelPunto[0];
+  }, [camposTendenciaDelPunto, parametroTendencia]);
+
+  const registrosFiltrados = useMemo(() => {
+    const sorted = [...registros].sort(
+      (a, b) => new Date(a.fechaISO).getTime() - new Date(b.fechaISO).getTime()
+    );
+    if (rango === 'todo') return sorted;
+    const dias = Number(rango);
+    const corte = Date.now() - dias * 86_400_000;
+    return sorted.filter((r) => new Date(r.fechaISO).getTime() >= corte);
+  }, [registros, rango]);
+
+  const datosFlujosTotalizadores = useMemo(() => {
+    let prevTotSalida: number | null = null;
+    let prevTotConsumo: number | null = null;
+
+    // Sembrar totalizador previo desde el registro inmediatamente anterior al rango
+    const ordenGlobal = [...registros].sort(
+      (a, b) => new Date(a.fechaISO).getTime() - new Date(b.fechaISO).getTime()
+    );
+    const primerTs =
+      registrosFiltrados.length > 0 ? new Date(registrosFiltrados[0].fechaISO).getTime() : 0;
+    if (primerTs > 0) {
+      ordenGlobal.forEach((r) => {
+        if (new Date(r.fechaISO).getTime() < primerTs) {
+          const s = parseFloat(r.totalizador_salida || '');
+          if (!Number.isNaN(s)) prevTotSalida = s;
+          const c = parseFloat(r.totalizador_consumo || '');
+          if (!Number.isNaN(c)) prevTotConsumo = c;
+        }
+      });
+    }
+
+    return registrosFiltrados.map((r) => {
+      const etiqueta = `${formatearFechaCorta(r.fechaISO)} ${formatearHora(r.fechaISO)}`;
+      const bocatomaNum = parseFloat(r.caudal_bocatoma || '');
+      const salidaCaudalNum = parseFloat(r.caudal_salida || '');
+      const totSalNum = parseFloat(r.totalizador_salida || '');
+      const totConsNum = parseFloat(r.totalizador_consumo || '');
+
+      let deltaSalida: number | null = null;
+      const calcSal = parseFloat(r.agua_tratada_calculada || '');
+      if (!Number.isNaN(calcSal) && calcSal >= 0) {
+        deltaSalida = calcSal;
+      } else if (!Number.isNaN(totSalNum) && prevTotSalida !== null && totSalNum >= prevTotSalida) {
+        deltaSalida = Number((totSalNum - prevTotSalida).toFixed(2));
+      }
+      if (!Number.isNaN(totSalNum)) prevTotSalida = totSalNum;
+
+      let deltaConsumo: number | null = null;
+      const calcCons = parseFloat(r.consumo_calculado || '');
+      if (!Number.isNaN(calcCons) && calcCons >= 0) {
+        deltaConsumo = calcCons;
+      } else if (!Number.isNaN(totConsNum) && prevTotConsumo !== null && totConsNum >= prevTotConsumo) {
+        deltaConsumo = Number((totConsNum - prevTotConsumo).toFixed(2));
+      }
+      if (!Number.isNaN(totConsNum)) prevTotConsumo = totConsNum;
+
+      return {
+        etiqueta,
+        caudalBocatoma: Number.isNaN(bocatomaNum) ? null : bocatomaNum,
+        caudalSalida: Number.isNaN(salidaCaudalNum) ? null : salidaCaudalNum,
+        totalizadorSalida: Number.isNaN(totSalNum) ? null : totSalNum,
+        totalizadorConsumo: Number.isNaN(totConsNum) ? null : totConsNum,
+        deltaSalida,
+        deltaConsumo,
+      };
+    });
+  }, [registros, registrosFiltrados]);
+
+  const resumenFlujos = useMemo(() => {
+    const boc = datosFlujosTotalizadores
+      .map((d) => d.caudalBocatoma)
+      .filter((v): v is number => v !== null);
+    const sal = datosFlujosTotalizadores
+      .map((d) => d.caudalSalida)
+      .filter((v): v is number => v !== null);
+    const hayCaudales = boc.length > 0 || sal.length > 0;
+    const hayTotalizadores = datosFlujosTotalizadores.some(
+      (d) => d.totalizadorSalida !== null || d.totalizadorConsumo !== null
+    );
+    const hayDeltas = datosFlujosTotalizadores.some(
+      (d) => d.deltaSalida !== null || d.deltaConsumo !== null
+    );
+    const promBoc = boc.length > 0 ? boc.reduce((a, b) => a + b, 0) / boc.length : null;
+    const promSal = sal.length > 0 ? sal.reduce((a, b) => a + b, 0) / sal.length : null;
+    const prodTotal = datosFlujosTotalizadores.reduce((s, d) => s + (d.deltaSalida ?? 0), 0);
+    const consTotal = datosFlujosTotalizadores.reduce((s, d) => s + (d.deltaConsumo ?? 0), 0);
+    const ultimoTotSal = [...datosFlujosTotalizadores].reverse().find((d) => d.totalizadorSalida !== null)?.totalizadorSalida ?? null;
+    const ultimoTotCons = [...datosFlujosTotalizadores].reverse().find((d) => d.totalizadorConsumo !== null)?.totalizadorConsumo ?? null;
+
+    return {
+      hayCaudales,
+      hayTotalizadores,
+      hayDeltas,
+      promBoc,
+      promSal,
+      prodTotal,
+      consTotal,
+      ultimoTotSal,
+      ultimoTotCons,
+    };
+  }, [datosFlujosTotalizadores]);
+
+  const kpis = useMemo(() => {
+    const stats = calcularCumplimiento(registrosFiltrados);
+    const alertasActivas = alertas.filter((a) => a.estado === 'activa').length;
+    return {
+      ...stats,
+      prod: resumenFlujos.prodTotal,
+      cons: resumenFlujos.consTotal,
+      alertasActivas,
+    };
+  }, [registrosFiltrados, alertas, resumenFlujos]);
+
+  const datosDistribucion = useMemo(() => {
+    return [
+      { name: 'Dentro de norma', value: kpis.dentroNorma, color: COLOR_VERDE },
+      { name: 'Precaución', value: kpis.precaucion, color: COLOR_AMBAR },
+      { name: 'Fuera de norma', value: kpis.fueraNorma, color: COLOR_ROJO },
+    ].filter((d) => d.value > 0);
+  }, [kpis]);
+
+  const datosPorPunto = useMemo(() => {
+    return PUNTOS_MUESTREO.map((p) => {
+      let cumple = 0;
+      let precaucion = 0;
+      let fuera = 0;
+      registrosFiltrados.forEach((r) => {
+        CAMPOS_PUNTOS.filter((c) => c.punto === p.clave && c.tipo).forEach((c) => {
+          const ev = evaluarCampo(c, r[c.id]);
+          if (!ev) return;
+          if (ev.clase === 'verde') cumple += 1;
+          else if (ev.clase === 'ambar') precaucion += 1;
+          else fuera += 1;
+        });
+      });
+      return {
+        punto: p.etiquetaCorta,
+        Cumple: cumple,
+        Precaución: precaucion,
+        'Fuera de norma': fuera,
+      };
+    });
+  }, [registrosFiltrados]);
+
+  const datosTendencia = useMemo(() => {
+    if (!campoActivo) return [];
+    return registrosFiltrados
+      .map((r) => {
+        const raw = r[campoActivo.id];
+        if (raw === undefined || raw === null || raw === '') return null;
+        const val = parseFloat(String(raw));
+        if (Number.isNaN(val)) return null;
+        return {
+          etiqueta: `${formatearFechaCorta(r.fechaISO)} ${formatearHora(r.fechaISO)}`,
+          valor: val,
+          responsable: r.responsable_turno || '—',
+        };
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null);
+  }, [registrosFiltrados, campoActivo]);
+
+  const limites = campoActivo ? obtenerValorLimiteNumerico(campoActivo) : {};
+
+  const accionesFrecuentes = useMemo(() => {
+    const mapa = new Map<string, number>();
+    registrosFiltrados.forEach((r) => {
+      (r.acciones_correctivas ?? []).forEach((ac) => {
+        ac.accionesEtiquetas.forEach((et) => {
+          mapa.set(et, (mapa.get(et) ?? 0) + 1);
+        });
+      });
+    });
+    return [...mapa.entries()]
+      .sort((a, b) => b[1] - a[1])
+      .slice(0, 6);
+  }, [registrosFiltrados]);
+
+  if (!sincronizacionLista && registros.length === 0) {
+    return (
+      <div className="rounded-lg border border-slate-200 bg-white px-6 py-16 text-center">
+        <BarChart3 className="mx-auto h-10 w-10 text-slate-300" />
+        <h2 className="mt-4 text-base font-semibold text-slate-900">
+          Sincronizando con Firebase (operacion-ptap)...
+        </h2>
+        <p className="mx-auto mt-1.5 max-w-md text-sm text-slate-500">
+          Cargando el historial operativo y las alertas en tiempo real.
+        </p>
+      </div>
+    );
+  }
+
+  if (registros.length === 0) {
+    return (
+      <div className="rounded-lg border border-slate-200 bg-white px-6 py-16 text-center">
+        <BarChart3 className="mx-auto h-10 w-10 text-slate-400" />
+        <h2 className="mt-4 text-lg font-semibold text-slate-900">
+          Sin registros en el período
+        </h2>
+        <p className="mx-auto mt-1.5 max-w-md text-sm text-slate-600">
+          Registre una nueva medición en la bitácora para comenzar a visualizar las tendencias de cumplimiento y alertas.
+        </p>
+        <div className="mt-6 flex flex-wrap items-center justify-center gap-3">
+          <button
+            type="button"
+            onClick={onIrARegistrar}
+            className="inline-flex items-center gap-2 rounded-lg bg-[#C8102E] px-4 py-2.5 text-sm font-semibold text-white hover:bg-[#A50D25] whitespace-nowrap shrink-0"
+          >
+            <ClipboardPlus className="h-4 w-4" />
+            Registrar primera lectura
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-6">
+      {/* Barra de rango de tiempo */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="text-xs text-slate-500">
+          Mostrando <strong className="font-mono text-slate-800 tabular-nums">{registrosFiltrados.length}</strong> registros operativos
+        </div>
+        <div className="flex items-center gap-1 rounded-lg bg-slate-200/70 p-1">
+          {([
+            ['7', '7 días'],
+            ['14', '14 días'],
+            ['30', '30 días'],
+            ['todo', 'Todo'],
+          ] as const).map(([val, lbl]) => (
+            <button
+              key={val}
+              type="button"
+              onClick={() => setRango(val)}
+              className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                rango === val
+                  ? 'bg-white text-slate-900 shadow-xs'
+                  : 'text-slate-600 hover:text-slate-900'
+              }`}
+            >
+              {lbl}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      {/* Franja KPI */}
+      <div className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-slate-200 bg-slate-200 lg:grid-cols-4">
+        <div className="bg-white px-5 py-4">
+          <div className="text-xs font-medium text-slate-500">Cumplimiento operacional</div>
+          <div
+            className={`mt-1 font-mono text-2xl font-bold tabular-nums ${
+              kpis.porcentaje >= 95
+                ? 'text-emerald-700'
+                : kpis.porcentaje >= 85
+                ? 'text-amber-700'
+                : 'text-red-700'
+            }`}
+          >
+            {kpis.porcentaje.toFixed(1)}%
+          </div>
+          <div className="mt-1 text-xs text-slate-500 tabular-nums">
+            {kpis.dentroNorma} / {kpis.evaluacionesTotales} mediciones conformes
+          </div>
+        </div>
+
+        <div className="bg-white px-5 py-4">
+          <div className="text-xs font-medium text-slate-500">Evaluaciones fuera de norma</div>
+          <div className="mt-1 font-mono text-2xl font-bold text-red-700 tabular-nums">
+            {kpis.fueraNorma}
+          </div>
+          <div className="mt-1 text-xs text-slate-500 tabular-nums">
+            {kpis.precaucion} en precaución
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={onIrAAlertas}
+          className="bg-white px-5 py-4 text-left hover:bg-slate-50 transition-colors"
+        >
+          <div className="text-xs font-medium text-slate-500">Alertas activas de supervisión</div>
+          <div
+            className={`mt-1 font-mono text-2xl font-bold tabular-nums ${
+              kpis.alertasActivas > 0 ? 'text-[#C8102E]' : 'text-emerald-700'
+            }`}
+          >
+            {kpis.alertasActivas}
+          </div>
+          <div className="mt-1 text-xs text-slate-500">
+            {kpis.alertasActivas > 0 ? 'Clic para gestionar alertas' : 'Sin alertas pendientes'}
+          </div>
+        </button>
+
+        <div className="bg-white px-5 py-4">
+          <div className="text-xs font-medium text-slate-500">Agua tratada / Consumo</div>
+          <div className="mt-1 font-mono text-2xl font-bold text-slate-900 tabular-nums">
+            {kpis.prod.toFixed(0)} <span className="text-sm font-normal text-slate-500">m³</span>
+          </div>
+          <div className="mt-1 text-xs text-slate-500 tabular-nums">
+            Consumo: {kpis.cons.toFixed(0)} m³
+          </div>
+        </div>
+      </div>
+
+      {/* Gráfico principal de tendencia */}
+      <section className="rounded-lg border border-slate-200 bg-white p-5">
+        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900">
+              Tendencia de cumplimiento por parámetro
+            </h2>
+            <p className="mt-0.5 text-xs text-slate-500">
+              {campoActivo
+                ? `${MAPA_PUNTOS[campoActivo.punto || '']?.etiqueta || ''} · ${campoActivo.labelCorto || campoActivo.label}`
+                : 'Seleccione un parámetro'}
+              {limites.max !== undefined ? ` · Límite máximo: ${limites.max}` : ''}
+              {limites.min !== undefined ? ` · Límite mínimo: ${limites.min}` : ''}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              value={puntoTendencia}
+              onChange={(e) => {
+                const nuevo = e.target.value;
+                setPuntoTendencia(nuevo);
+                const primero = CAMPOS_PUNTOS.find((c) => c.punto === nuevo && c.tipo);
+                if (primero) setParametroTendencia(primero.id);
+              }}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 focus:border-[#C8102E] focus:outline-none"
+            >
+              {PUNTOS_MUESTREO.map((p) => (
+                <option key={p.clave} value={p.clave}>
+                  {p.etiquetaCorta}
+                </option>
+              ))}
+            </select>
+            <select
+              value={campoActivo?.id || ''}
+              onChange={(e) => setParametroTendencia(e.target.value)}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-700 focus:border-[#C8102E] focus:outline-none"
+            >
+              {camposTendenciaDelPunto.map((c) => (
+                <option key={c.id} value={c.id}>
+                  {c.labelCorto || c.label}
+                </option>
+              ))}
+            </select>
+          </div>
+        </div>
+
+        {datosTendencia.length === 0 ? (
+          <div className="flex h-64 items-center justify-center text-sm text-slate-400">
+            No hay datos registrados para este parámetro en el período seleccionado.
+          </div>
+        ) : (
+          <div className="h-72 w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <LineChart data={datosTendencia} margin={{ top: 10, right: 20, left: 0, bottom: 5 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                <XAxis
+                  dataKey="etiqueta"
+                  tick={{ fontSize: 11, fill: '#64748B' }}
+                  tickLine={false}
+                  minTickGap={24}
+                />
+                <YAxis tick={{ fontSize: 11, fill: '#64748B' }} tickLine={false} />
+                <Tooltip
+                  contentStyle={{
+                    borderRadius: '8px',
+                    border: '1px solid #E2E8F0',
+                    fontSize: '12px',
+                  }}
+                />
+                {limites.max !== undefined && (
+                  <ReferenceLine
+                    y={limites.max}
+                    stroke={COLOR_ROJO}
+                    strokeDasharray="5 5"
+                    label={{
+                      value: `Máx ${limites.max}`,
+                      position: 'insideTopRight',
+                      fill: COLOR_ROJO,
+                      fontSize: 11,
+                    }}
+                  />
+                )}
+                {limites.min !== undefined && (
+                  <ReferenceLine
+                    y={limites.min}
+                    stroke={COLOR_AMBAR}
+                    strokeDasharray="5 5"
+                    label={{
+                      value: `Mín ${limites.min}`,
+                      position: 'insideBottomRight',
+                      fill: COLOR_AMBAR,
+                      fontSize: 11,
+                    }}
+                  />
+                )}
+                <Line
+                  type="monotone"
+                  dataKey="valor"
+                  name={campoActivo?.labelCorto || 'Valor'}
+                  stroke={COLOR_LINEA}
+                  strokeWidth={2}
+                  dot={{ r: 3, fill: '#C8102E' }}
+                  activeDot={{ r: 5, fill: '#C8102E' }}
+                />
+              </LineChart>
+            </ResponsiveContainer>
+          </div>
+        )}
+      </section>
+
+      {/* Ingreso de Agua, Flujos y Totalizadores */}
+      <section className="space-y-4">
+        <div className="flex flex-wrap items-baseline justify-between gap-2">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">
+              Ingreso de agua, flujos y totalizadores
+            </h2>
+            <p className="text-xs text-slate-500">
+              Comparativo de caudales (L/s) y volúmenes producidos / consumidos (m³) en el período seleccionado.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 font-mono tabular-nums">
+            {resumenFlujos.ultimoTotSal !== null && (
+              <span>Últ. Salida: <strong className="text-slate-900">{resumenFlujos.ultimoTotSal.toLocaleString('es-CO')} m³</strong></span>
+            )}
+            {resumenFlujos.ultimoTotCons !== null && (
+              <span>Últ. Consumo: <strong className="text-slate-900">{resumenFlujos.ultimoTotCons.toLocaleString('es-CO')} m³</strong></span>
+            )}
+          </div>
+        </div>
+
+        <div className="grid gap-6 lg:grid-cols-2">
+          {/* Gráfico de Caudales */}
+          <div className="rounded-lg border border-slate-200 bg-white p-5">
+            <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Caudales: Bocatoma vs Salida PTAP
+                </h3>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  {resumenFlujos.promBoc !== null ? `Prom. bocatoma: ${resumenFlujos.promBoc.toFixed(2)} L/s` : 'Sin prom. bocatoma'}
+                  {' · '}
+                  {resumenFlujos.promSal !== null ? `Prom. salida: ${resumenFlujos.promSal.toFixed(2)} L/s` : 'Sin prom. salida'}
+                </p>
+              </div>
+              <span className="font-mono text-xs text-slate-400">L/s</span>
+            </div>
+
+            {!resumenFlujos.hayCaudales ? (
+              <div className="flex h-64 items-center justify-center text-xs text-slate-400">
+                No hay lecturas de caudal en este período.
+              </div>
+            ) : (
+              <div className="h-64 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <LineChart
+                    data={datosFlujosTotalizadores}
+                    margin={{ top: 10, right: 16, left: -12, bottom: 5 }}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                    <XAxis
+                      dataKey="etiqueta"
+                      tick={{ fontSize: 10, fill: '#64748B' }}
+                      tickLine={false}
+                      minTickGap={26}
+                    />
+                    <YAxis tick={{ fontSize: 10, fill: '#64748B' }} tickLine={false} />
+                    <Tooltip
+                      contentStyle={{
+                        borderRadius: '8px',
+                        border: '1px solid #E2E8F0',
+                        fontSize: '12px',
+                      }}
+                    />
+                    <Legend wrapperStyle={{ fontSize: '12px' }} />
+                    <Line
+                      type="monotone"
+                      dataKey="caudalBocatoma"
+                      name="Caudal Bocatoma (L/s)"
+                      stroke={COLOR_LINEA}
+                      strokeWidth={2}
+                      connectNulls
+                      dot={{ r: 2.5, fill: COLOR_LINEA }}
+                    />
+                    <Line
+                      type="monotone"
+                      dataKey="caudalSalida"
+                      name="Caudal Salida PTAP (L/s)"
+                      stroke="#C8102E"
+                      strokeWidth={2}
+                      connectNulls
+                      dot={{ r: 2.5, fill: '#C8102E' }}
+                    />
+                  </LineChart>
+                </ResponsiveContainer>
+              </div>
+            )}
+          </div>
+
+          {/* Gráfico de Totalizadores y Volúmenes */}
+          <div className="rounded-lg border border-slate-200 bg-white p-5">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">
+                  {modoTotalizador === 'delta'
+                    ? 'Agua tratada producida vs Consumo'
+                    : 'Totalizadores acumulados'}
+                </h3>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  {modoTotalizador === 'delta'
+                    ? `Total período — Salida: ${resumenFlujos.prodTotal.toFixed(1)} m³ · Consumo: ${resumenFlujos.consTotal.toFixed(1)} m³`
+                    : 'Lecturas acumuladas de medidores (m³)'}
+                </p>
+              </div>
+
+              <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setModoTotalizador('delta')}
+                  className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    modoTotalizador === 'delta'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Δ por lectura
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setModoTotalizador('acumulado')}
+                  className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    modoTotalizador === 'acumulado'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Acumulado
+                </button>
+              </div>
+            </div>
+
+            {modoTotalizador === 'delta' ? (
+              !resumenFlujos.hayDeltas ? (
+                <div className="flex h-64 items-center justify-center text-xs text-slate-400">
+                  Se requieren al menos dos lecturas de totalizador para calcular volúmenes.
+                </div>
+              ) : (
+                <div className="h-64 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart
+                      data={datosFlujosTotalizadores}
+                      margin={{ top: 10, right: 12, left: -12, bottom: 5 }}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
+                      <XAxis
+                        dataKey="etiqueta"
+                        tick={{ fontSize: 10, fill: '#64748B' }}
+                        tickLine={false}
+                        minTickGap={26}
+                      />
+                      <YAxis tick={{ fontSize: 10, fill: '#64748B' }} tickLine={false} />
+                      <Tooltip
+                        contentStyle={{
+                          borderRadius: '8px',
+                          border: '1px solid #E2E8F0',
+                          fontSize: '12px',
+                        }}
+                      />
+                      <Legend wrapperStyle={{ fontSize: '12px' }} />
+                      <Bar
+                        dataKey="deltaSalida"
+                        name="Salida PTAP (Δ m³)"
+                        fill={COLOR_VERDE}
+                        radius={[3, 3, 0, 0]}
+                      />
+                      <Bar
+                        dataKey="deltaConsumo"
+                        name="Consumo Planta (Δ m³)"
+                        fill={COLOR_LINEA}
+                        radius={[3, 3, 0, 0]}
+                      />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              )
+            ) : !resumenFlujos.hayTotalizadores ? (
+              <div className="flex h-64 items-center justify-center text-xs text-slate-400">
+                No hay lecturas de totalizadores en este período.
+              </div>
+            ) : (
+              <div className="h-64 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <LineChart
+                    data={datosFlujosTotalizadores}
+                    margin={{ top: 10, right: 16, left: 0, bottom: 5 }}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                    <XAxis
+                      dataKey="etiqueta"
+                      tick={{ fontSize: 10, fill: '#64748B' }}
+                      tickLine={false}
+                      minTickGap={26}
+                    />
+                    <YAxis
+                      tick={{ fontSize: 10, fill: '#64748B' }}
+                      tickLine={false}
+                      domain={['auto', 'auto']}
+                    />
+                    <Tooltip
+                      contentStyle={{
+                        borderRadius: '8px',
+                        border: '1px solid #E2E8F0',
+                        fontSize: '12px',
+                      }}
+                    />
+                    <Legend wrapperStyle={{ fontSize: '12px' }} />
+                    <Line
+                      type="monotone"
+                      dataKey="totalizadorSalida"
+                      name="Totalizador Salida (m³)"
+                      stroke={COLOR_VERDE}
+                      strokeWidth={2}
+                      connectNulls
+                      dot={{ r: 2.5, fill: COLOR_VERDE }}
+                    />
+                    <Line
+                      type="monotone"
+                      dataKey="totalizadorConsumo"
+                      name="Totalizador Consumo (m³)"
+                      stroke={COLOR_LINEA}
+                      strokeWidth={2}
+                      connectNulls
+                      dot={{ r: 2.5, fill: COLOR_LINEA }}
+                    />
+                  </LineChart>
+                </ResponsiveContainer>
+              </div>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* Fila de 2 gráficos */}
+      <div className="grid gap-6 lg:grid-cols-3">
+        <section className="rounded-lg border border-slate-200 bg-white p-5 lg:col-span-2">
+          <h2 className="text-sm font-semibold text-slate-900">
+            Cumplimiento por punto de muestreo
+          </h2>
+          <p className="mt-0.5 mb-4 text-xs text-slate-500">
+            Comparativo de mediciones conformes, precaución y fuera de norma.
+          </p>
+          <div className="h-64 w-full">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={datosPorPunto} margin={{ top: 5, right: 12, left: -12, bottom: 5 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
+                <XAxis dataKey="punto" tick={{ fontSize: 11, fill: '#475569' }} tickLine={false} />
+                <YAxis tick={{ fontSize: 11, fill: '#64748B' }} tickLine={false} />
+                <Tooltip contentStyle={{ borderRadius: '8px', border: '1px solid #E2E8F0', fontSize: '12px' }} />
+                <Legend wrapperStyle={{ fontSize: '12px' }} />
+                <Bar dataKey="Cumple" stackId="a" fill={COLOR_VERDE} />
+                <Bar dataKey="Precaución" stackId="a" fill={COLOR_AMBAR} />
+                <Bar dataKey="Fuera de norma" stackId="a" fill={COLOR_ROJO} radius={[4, 4, 0, 0]} />
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        </section>
+
+        <section className="rounded-lg border border-slate-200 bg-white p-5">
+          <h2 className="text-sm font-semibold text-slate-900">Distribución global</h2>
+          <p className="mt-0.5 mb-2 text-xs text-slate-500">
+            Total evaluado: <span className="font-mono tabular-nums">{kpis.evaluacionesTotales}</span>
+          </p>
+          {datosDistribucion.length === 0 ? (
+            <div className="flex h-56 items-center justify-center text-xs text-slate-400">
+              Sin mediciones evaluables
+            </div>
+          ) : (
+            <div className="h-56 w-full">
+              <ResponsiveContainer width="100%" height="100%">
+                <PieChart>
+                  <Pie
+                    data={datosDistribucion}
+                    dataKey="value"
+                    nameKey="name"
+                    innerRadius={48}
+                    outerRadius={76}
+                    paddingAngle={2}
+                  >
+                    {datosDistribucion.map((entry) => (
+                      <Cell key={entry.name} fill={entry.color} />
+                    ))}
+                  </Pie>
+                  <Tooltip contentStyle={{ borderRadius: '8px', border: '1px solid #E2E8F0', fontSize: '12px' }} />
+                  <Legend wrapperStyle={{ fontSize: '12px' }} />
+                </PieChart>
+              </ResponsiveContainer>
+            </div>
+          )}
+        </section>
+      </div>
+
+      {/* Acciones correctivas más aplicadas */}
+      <section className="rounded-lg border border-slate-200 bg-white">
+        <div className="border-b border-slate-100 px-5 py-3.5">
+          <h2 className="text-sm font-semibold text-slate-900">
+            Acciones correctivas aplicadas con mayor frecuencia
+          </h2>
+        </div>
+        {accionesFrecuentes.length === 0 ? (
+          <div className="px-5 py-8 text-center text-xs text-slate-500">
+            No se registraron acciones correctivas en el período seleccionado.
+          </div>
+        ) : (
+          <div className="divide-y divide-slate-100">
+            {accionesFrecuentes.map(([accion, total]) => (
+              <div key={accion} className="flex items-center justify-between gap-4 px-5 py-3 text-sm">
+                <span className="text-slate-800">{accion}</span>
+                <span className="font-mono text-xs font-semibold text-slate-600 tabular-nums shrink-0">
+                  {total} {total === 1 ? 'vez' : 'veces'}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+    </div>
+  );
+}

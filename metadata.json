@@ -1,0 +1,6 @@
+{
+  "name": "Control PTAP · Agroavícola San Marino",
+  "description": "Sistema corporativo de bitácora digital, control de calidad de agua (PIP-A-SIG3-02 v07 y Res. 2115 de 2007), acciones correctivas, alertas en tiempo real y analítica operativa para la Planta de Tratamiento de Agua Potable.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
