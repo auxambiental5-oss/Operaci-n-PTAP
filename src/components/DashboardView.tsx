@@ -60,6 +60,18 @@ export function DashboardView({
   const [parametroTendencia, setParametroTendencia] = useState<string>('salida_ptap_turb');
   const [modoTotalizador, setModoTotalizador] = useState<'delta' | 'acumulado'>('delta');
 
+  const aplicarRangoRapido = (nuevo: Exclude<RangoDias, 'personalizado'>) => {
+    setRango(nuevo);
+    if (nuevo === 'todo') {
+      setFechaDesde('');
+      setFechaHasta('');
+    } else {
+      const dias = Number(nuevo);
+      setFechaDesde(textoFechaLocal(new Date(Date.now() - (dias - 1) * 86_400_000)));
+      setFechaHasta(textoFechaLocal(new Date()));
+    }
+  };
+
   const camposTendenciaDelPunto = useMemo(
     () => CAMPOS_PUNTOS.filter((c) => c.punto === puntoTendencia && Boolean(c.tipo)),
     [puntoTendencia]
@@ -301,7 +313,7 @@ export function DashboardView({
   return (
     <div className="space-y-6">
       {/* Barra de rango de tiempo */}
-      <div className="space-y-3">
+      <div className="rounded-lg border border-slate-200 bg-white px-4 py-3 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="text-xs text-slate-500">
             Mostrando{' '}
@@ -309,24 +321,23 @@ export function DashboardView({
               {registrosFiltrados.length}
             </strong>{' '}
             registros operativos
-            {rango === 'personalizado' && (fechaDesde || fechaHasta) && (
+            {(fechaDesde || fechaHasta) && (
               <span className="ml-1.5 font-mono text-slate-600 tabular-nums">
                 ({fechaDesde || 'inicio'} → {fechaHasta || 'hoy'})
               </span>
             )}
           </div>
-          <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-200/70 p-1">
+          <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1">
             {([
               ['7', '7 días'],
               ['14', '14 días'],
               ['30', '30 días'],
               ['todo', 'Todo'],
-              ['personalizado', 'Personalizado'],
             ] as const).map(([val, lbl]) => (
               <button
                 key={val}
                 type="button"
-                onClick={() => setRango(val)}
+                onClick={() => aplicarRangoRapido(val)}
                 className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
                   rango === val
                     ? 'bg-white text-slate-900 shadow-xs'
@@ -339,52 +350,60 @@ export function DashboardView({
           </div>
         </div>
 
-        {rango === 'personalizado' && (
-          <div className="flex flex-wrap items-end justify-end gap-3 rounded-lg border border-slate-200 bg-white px-4 py-3">
-            <div>
-              <label
-                htmlFor="dash-fecha-desde"
-                className="mb-1 block text-[11px] font-semibold text-slate-600"
-              >
-                Desde
-              </label>
-              <input
-                id="dash-fecha-desde"
-                type="date"
-                value={fechaDesde}
-                max={fechaHasta || undefined}
-                onChange={(e) => setFechaDesde(e.target.value)}
-                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 focus:border-[#C8102E] focus:outline-none"
-              />
-            </div>
-            <div>
-              <label
-                htmlFor="dash-fecha-hasta"
-                className="mb-1 block text-[11px] font-semibold text-slate-600"
-              >
-                Hasta
-              </label>
-              <input
-                id="dash-fecha-hasta"
-                type="date"
-                value={fechaHasta}
-                min={fechaDesde || undefined}
-                onChange={(e) => setFechaHasta(e.target.value)}
-                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 focus:border-[#C8102E] focus:outline-none"
-              />
-            </div>
+        <div className="flex flex-wrap items-end gap-3 border-t border-slate-100 pt-3">
+          <div>
+            <label
+              htmlFor="dash-fecha-desde"
+              className="mb-1 block text-[11px] font-semibold text-slate-600"
+            >
+              Desde
+            </label>
+            <input
+              id="dash-fecha-desde"
+              type="date"
+              value={fechaDesde}
+              max={fechaHasta || undefined}
+              onChange={(e) => {
+                setFechaDesde(e.target.value);
+                setRango('personalizado');
+              }}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 focus:border-[#C8102E] focus:outline-none"
+            />
+          </div>
+          <div>
+            <label
+              htmlFor="dash-fecha-hasta"
+              className="mb-1 block text-[11px] font-semibold text-slate-600"
+            >
+              Hasta
+            </label>
+            <input
+              id="dash-fecha-hasta"
+              type="date"
+              value={fechaHasta}
+              min={fechaDesde || undefined}
+              onChange={(e) => {
+                setFechaHasta(e.target.value);
+                setRango('personalizado');
+              }}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 focus:border-[#C8102E] focus:outline-none"
+            />
+          </div>
+          {(fechaDesde || fechaHasta) && (
             <button
               type="button"
-              onClick={() => {
-                setFechaDesde('');
-                setFechaHasta('');
-              }}
+              onClick={() => aplicarRangoRapido('todo')}
               className="rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0"
             >
-              Limpiar
+              Ver todo
             </button>
-          </div>
-        )}
+          )}
+          {rango === 'personalizado' && (
+            <span className="pb-1.5 text-xs font-medium text-[#C8102E]">
+              Rango personalizado activo
+            </span>
+          )}
+        </div>
       </div>
 
       {/* Franja KPI */}
