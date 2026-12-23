@@ -25,6 +25,7 @@ import {
   formatearFechaCorta,
   formatearHora,
   obtenerValorLimiteNumerico,
+  textoFechaLocal,
 } from '../ptap/constants';
 import type { AlertaSupervisor, RegistroPTAP } from '../ptap/types';
 
@@ -36,7 +37,7 @@ interface DashboardViewProps {
   onIrAAlertas: () => void;
 }
 
-type RangoDias = '7' | '14' | '30' | 'todo';
+type RangoDias = '7' | '14' | '30' | 'todo' | 'personalizado';
 
 const COLOR_VERDE = '#16A34A';
 const COLOR_AMBAR = '#D97706';
@@ -51,6 +52,10 @@ export function DashboardView({
   onIrAAlertas,
 }: DashboardViewProps) {
   const [rango, setRango] = useState<RangoDias>('14');
+  const [fechaDesde, setFechaDesde] = useState(() =>
+    textoFechaLocal(new Date(Date.now() - 13 * 86_400_000))
+  );
+  const [fechaHasta, setFechaHasta] = useState(() => textoFechaLocal(new Date()));
   const [puntoTendencia, setPuntoTendencia] = useState<string>('salida_ptap');
   const [parametroTendencia, setParametroTendencia] = useState<string>('salida_ptap_turb');
   const [modoTotalizador, setModoTotalizador] = useState<'delta' | 'acumulado'>('delta');
@@ -70,10 +75,18 @@ export function DashboardView({
       (a, b) => new Date(a.fechaISO).getTime() - new Date(b.fechaISO).getTime()
     );
     if (rango === 'todo') return sorted;
+    if (rango === 'personalizado') {
+      return sorted.filter((r) => {
+        const dia = textoFechaLocal(new Date(r.fechaISO));
+        if (fechaDesde && dia < fechaDesde) return false;
+        if (fechaHasta && dia > fechaHasta) return false;
+        return true;
+      });
+    }
     const dias = Number(rango);
     const corte = Date.now() - dias * 86_400_000;
     return sorted.filter((r) => new Date(r.fechaISO).getTime() >= corte);
-  }, [registros, rango]);
+  }, [registros, rango, fechaDesde, fechaHasta]);
 
   const datosFlujosTotalizadores = useMemo(() => {
     let prevTotSalida: number | null = null;
@@ -232,9 +245,14 @@ export function DashboardView({
     const mapa = new Map<string, number>();
     registrosFiltrados.forEach((r) => {
       (r.acciones_correctivas ?? []).forEach((ac) => {
-        ac.accionesEtiquetas.forEach((et) => {
-          mapa.set(et, (mapa.get(et) ?? 0) + 1);
-        });
+        if (ac.accionesEtiquetas.length > 0) {
+          ac.accionesEtiquetas.forEach((et) => {
+            mapa.set(et, (mapa.get(et) ?? 0) + 1);
+          });
+        } else if (ac.notaAdicional?.trim()) {
+          const texto = ac.notaAdicional.trim();
+          mapa.set(texto, (mapa.get(texto) ?? 0) + 1);
+        }
       });
     });
     return [...mapa.entries()]
@@ -283,31 +301,90 @@ export function DashboardView({
   return (
     <div className="space-y-6">
       {/* Barra de rango de tiempo */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="text-xs text-slate-500">
-          Mostrando <strong className="font-mono text-slate-800 tabular-nums">{registrosFiltrados.length}</strong> registros operativos
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="text-xs text-slate-500">
+            Mostrando{' '}
+            <strong className="font-mono text-slate-800 tabular-nums">
+              {registrosFiltrados.length}
+            </strong>{' '}
+            registros operativos
+            {rango === 'personalizado' && (fechaDesde || fechaHasta) && (
+              <span className="ml-1.5 font-mono text-slate-600 tabular-nums">
+                ({fechaDesde || 'inicio'} → {fechaHasta || 'hoy'})
+              </span>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-200/70 p-1">
+            {([
+              ['7', '7 días'],
+              ['14', '14 días'],
+              ['30', '30 días'],
+              ['todo', 'Todo'],
+              ['personalizado', 'Personalizado'],
+            ] as const).map(([val, lbl]) => (
+              <button
+                key={val}
+                type="button"
+                onClick={() => setRango(val)}
+                className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  rango === val
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
         </div>
-        <div className="flex items-center gap-1 rounded-lg bg-slate-200/70 p-1">
-          {([
-            ['7', '7 días'],
-            ['14', '14 días'],
-            ['30', '30 días'],
-            ['todo', 'Todo'],
-          ] as const).map(([val, lbl]) => (
+
+        {rango === 'personalizado' && (
+          <div className="flex flex-wrap items-end justify-end gap-3 rounded-lg border border-slate-200 bg-white px-4 py-3">
+            <div>
+              <label
+                htmlFor="dash-fecha-desde"
+                className="mb-1 block text-[11px] font-semibold text-slate-600"
+              >
+                Desde
+              </label>
+              <input
+                id="dash-fecha-desde"
+                type="date"
+                value={fechaDesde}
+                max={fechaHasta || undefined}
+                onChange={(e) => setFechaDesde(e.target.value)}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 focus:border-[#C8102E] focus:outline-none"
+              />
+            </div>
+            <div>
+              <label
+                htmlFor="dash-fecha-hasta"
+                className="mb-1 block text-[11px] font-semibold text-slate-600"
+              >
+                Hasta
+              </label>
+              <input
+                id="dash-fecha-hasta"
+                type="date"
+                value={fechaHasta}
+                min={fechaDesde || undefined}
+                onChange={(e) => setFechaHasta(e.target.value)}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 font-mono text-xs text-slate-900 focus:border-[#C8102E] focus:outline-none"
+              />
+            </div>
             <button
-              key={val}
               type="button"
-              onClick={() => setRango(val)}
-              className={`rounded-md px-3 py-1.5 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                rango === val
-                  ? 'bg-white text-slate-900 shadow-xs'
-                  : 'text-slate-600 hover:text-slate-900'
-              }`}
+              onClick={() => {
+                setFechaDesde('');
+                setFechaHasta('');
+              }}
+              className="rounded-lg border border-slate-300 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-100 whitespace-nowrap shrink-0"
             >
-              {lbl}
+              Limpiar
             </button>
-          ))}
-        </div>
+          </div>
+        )}
       </div>
 
       {/* Franja KPI */}

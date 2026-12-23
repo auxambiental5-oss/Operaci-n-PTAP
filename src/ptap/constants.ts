@@ -1,4 +1,5 @@
 import type {
+  AccionCorrectivaRegistrada,
   AlertaSupervisor,
   CampoDefinicion,
   DesviacionDetectada,
@@ -741,6 +742,14 @@ export function tieneCorreccionRegistrada(registro: RegistroPTAP): boolean {
   return Boolean(registro.correccion_fuera_norma && registro.correccion_fuera_norma.trim() !== '');
 }
 
+export function formatearAccionCorrectiva(accion: AccionCorrectivaRegistrada): string {
+  const presets = accion.accionesEtiquetas.filter(Boolean).join('; ');
+  const personalizada = accion.notaAdicional?.trim() || '';
+  if (presets && personalizada) return `${presets} — ${personalizada}`;
+  if (personalizada) return personalizada;
+  return presets;
+}
+
 export function generarAlertasDeRegistro(
   registro: RegistroPTAP,
   incluirPrecaucion = true
@@ -756,6 +765,10 @@ export function generarAlertasDeRegistro(
     const corr = accionesPorCampo.get(d.campoId);
     const fechaBase = new Date(registro.fechaISO).getTime();
     const verifMin = corr?.requiereVerificacionMin ?? d.seguimientoMinutos;
+    const accionesAplicadas = [
+      ...(corr?.accionesEtiquetas ?? []),
+      ...(corr?.notaAdicional?.trim() ? [corr.notaAdicional.trim()] : []),
+    ];
     return {
       id: `alt_${registro.id}_${d.campoId}`,
       registroId: registro.id,
@@ -770,7 +783,7 @@ export function generarAlertasDeRegistro(
       estado: 'activa',
       responsableTurno: registro.responsable_turno || 'No registrado',
       turnoInfo,
-      accionesAplicadas: corr?.accionesEtiquetas ?? [],
+      accionesAplicadas,
       verificacionRequeridaMin: verifMin,
       verificacionVenceISO: verifMin
         ? new Date(fechaBase + verifMin * 60_000).toISOString()

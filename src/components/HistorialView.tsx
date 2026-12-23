@@ -12,6 +12,7 @@ import {
   CAMPOS_PUNTOS,
   PUNTOS_MUESTREO,
   evaluarCampo,
+  formatearAccionCorrectiva,
   formatearFecha,
   peorEstado,
   tieneCorreccionRegistrada,
@@ -485,8 +486,7 @@ export function HistorialView({
                                   r.acciones_correctivas.map((ac, idx) => (
                                     <div key={idx} className="text-slate-700">
                                       <strong className="text-slate-900">{ac.parametroLabel}</strong> ({ac.valorRegistrado}):{' '}
-                                      {ac.accionesEtiquetas.join('; ')}
-                                      {ac.notaAdicional ? ` — ${ac.notaAdicional}` : ''}
+                                      {formatearAccionCorrectiva(ac) || 'Sin detalle'}
                                       {ac.requiereVerificacionMin
                                         ? ` [Re-muestreo: ${ac.requiereVerificacionMin} min]`
                                         : ''}

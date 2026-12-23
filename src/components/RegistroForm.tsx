@@ -21,6 +21,7 @@ import {
   TURNOS,
   calcularHorarioActual,
   evaluarCampo,
+  formatearAccionCorrectiva,
   inicioDeSemana,
   obtenerDesviaciones,
   textoFechaLocal,
@@ -285,8 +286,10 @@ export function RegistroForm({
     const accionesRegistradas: AccionCorrectivaRegistrada[] = desviaciones
       .map((d) => {
         const sel = correccionesMap[d.campoId];
-        if (!sel && d.clase === 'ambar') return null;
         const ids = sel?.ids ?? [];
+        const nota = sel?.nota?.trim() || '';
+        const nivel = sel?.nivelTanquePct?.trim() || '';
+        if (d.clase === 'ambar' && ids.length === 0 && !nota && !nivel) return null;
         const etiquetas = d.opcionesSugeridas
           .filter((op) => ids.includes(op.id))
           .map((op) => op.etiqueta);
@@ -303,8 +306,8 @@ export function RegistroForm({
           clase: d.clase,
           accionesIds: ids,
           accionesEtiquetas: etiquetas,
-          notaAdicional: sel?.nota?.trim() || undefined,
-          nivelTanquePct: sel?.nivelTanquePct?.trim() || undefined,
+          notaAdicional: nota || undefined,
+          nivelTanquePct: nivel || undefined,
           requiereVerificacionMin: verifMin ?? d.seguimientoMinutos,
         };
       })
@@ -313,7 +316,11 @@ export function RegistroForm({
     const resumenCorreccion =
       valores.correccion_fuera_norma?.trim() ||
       accionesRegistradas
-        .map((a) => `${a.parametroLabel}: ${a.accionesEtiquetas.join('; ')}${a.notaAdicional ? ` (${a.notaAdicional})` : ''}`)
+        .map((a) => {
+          const texto = formatearAccionCorrectiva(a);
+          return texto ? `${a.parametroLabel}: ${texto}` : '';
+        })
+        .filter(Boolean)
         .join(' | ');
 
     const registro: RegistroPTAP = {
@@ -804,48 +811,83 @@ export function RegistroForm({
                     </div>
                   )}
 
-                  <p className="mt-3 text-xs font-semibold text-slate-700">
-                    Seleccione las acciones correctivas ejecutadas:
-                  </p>
-                  <div className="mt-2 space-y-2">
-                    {d.opcionesSugeridas.map((op) => {
-                      const marcado = sel.ids.includes(op.id);
-                      return (
-                        <label
-                          key={op.id}
-                          className={`flex cursor-pointer items-start gap-3 rounded-lg border px-3.5 py-2.5 transition-colors ${
-                            marcado
-                              ? 'border-[#C8102E] bg-[#FDF2F4]'
-                              : 'border-slate-200 bg-slate-50/60 hover:bg-slate-100/70'
-                          }`}
-                        >
-                          <input
-                            type="checkbox"
-                            checked={marcado}
-                            onChange={() => toggleAccionCorrectiva(d.campoId, op.id)}
-                            className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#C8102E] focus:ring-[#C8102E]"
-                          />
-                          <div className="text-xs">
-                            <div className="font-semibold text-slate-900">{op.etiqueta}</div>
-                            <div className="mt-0.5 text-slate-600">{op.detalle}</div>
-                          </div>
-                        </label>
-                      );
-                    })}
-                  </div>
+                  {d.opcionesSugeridas.length > 0 ? (
+                    <>
+                      <p className="mt-3 text-xs font-semibold text-slate-700">
+                        Seleccione las acciones correctivas ejecutadas o escriba una diferente abajo:
+                      </p>
+                      <div className="mt-2 space-y-2">
+                        {d.opcionesSugeridas.map((op) => {
+                          const marcado = sel.ids.includes(op.id);
+                          return (
+                            <label
+                              key={op.id}
+                              className={`flex cursor-pointer items-start gap-3 rounded-lg border px-3.5 py-2.5 transition-colors ${
+                                marcado
+                                  ? 'border-[#C8102E] bg-[#FDF2F4]'
+                                  : 'border-slate-200 bg-slate-50/60 hover:bg-slate-100/70'
+                              }`}
+                            >
+                              <input
+                                type="checkbox"
+                                checked={marcado}
+                                onChange={() => toggleAccionCorrectiva(d.campoId, op.id)}
+                                className="mt-0.5 h-4 w-4 rounded border-slate-300 text-[#C8102E] focus:ring-[#C8102E]"
+                              />
+                              <div className="text-xs">
+                                <div className="font-semibold text-slate-900">{op.etiqueta}</div>
+                                <div className="mt-0.5 text-slate-600">{op.detalle}</div>
+                              </div>
+                            </label>
+                          );
+                        })}
+                      </div>
 
-                  <div className="mt-3">
-                    <label className="mb-1 block text-xs font-medium text-slate-600">
-                      Detalle u observación adicional de la corrección
-                    </label>
-                    <textarea
-                      rows={2}
-                      value={sel.nota}
-                      onChange={(e) => setNotaCorreccion(d.campoId, e.target.value)}
-                      placeholder="Indique hora de ejecución, porcentaje ajustado en bomba, resultado de verificación o novedad..."
-                      className={inputClass}
-                    />
-                  </div>
+                      <div className="mt-3">
+                        <label
+                          htmlFor={`corr_nota_${d.campoId}`}
+                          className="mb-1 block text-xs font-medium text-slate-600"
+                        >
+                          Otra acción realizada o detalle adicional{' '}
+                          {d.clase === 'rojo' && sel.ids.length === 0
+                            ? '(obligatorio si no marca una opción)'
+                            : '(opcional)'}
+                        </label>
+                        <textarea
+                          id={`corr_nota_${d.campoId}`}
+                          rows={2}
+                          value={sel.nota}
+                          onChange={(e) => setNotaCorreccion(d.campoId, e.target.value)}
+                          placeholder="Si realizó otra acción distinta a las opciones anteriores, escríbala aquí (hora, ajuste, verificación o novedad)..."
+                          className={inputClass}
+                        />
+                      </div>
+                    </>
+                  ) : (
+                    <div className="mt-3">
+                      <p className="mb-2 rounded-lg border border-amber-200 bg-amber-50/70 px-3.5 py-2 text-xs text-amber-900">
+                        Este parámetro no cuenta con opciones de corrección predeterminadas en el catálogo. Describa directamente qué acción se realizó.
+                      </p>
+                      <label
+                        htmlFor={`corr_nota_${d.campoId}`}
+                        className="mb-1 block text-xs font-semibold text-slate-800"
+                      >
+                        ¿Qué acción correctiva se realizó?{d.clase === 'rojo' ? ' *' : ''}
+                      </label>
+                      <textarea
+                        id={`corr_nota_${d.campoId}`}
+                        rows={3}
+                        value={sel.nota}
+                        onChange={(e) => setNotaCorreccion(d.campoId, e.target.value)}
+                        placeholder="Describa la acción realizada para corregir el parámetro fuera de norma (hora, ajuste efectuado, equipo revisado, resultado de verificación)..."
+                        className={`${inputClass} ${
+                          d.clase === 'rojo' && !sel.nota.trim()
+                            ? 'border-amber-400 bg-amber-50/30'
+                            : ''
+                        }`}
+                      />
+                    </div>
+                  )}
                 </div>
               );
             })}

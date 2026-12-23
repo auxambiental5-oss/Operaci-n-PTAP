@@ -6,6 +6,7 @@ import {
   PUNTOS_MUESTREO,
   calcularCumplimiento,
   evaluarCampo,
+  formatearAccionCorrectiva,
   formatearFecha,
   peorEstado,
 } from './constants';
@@ -283,7 +284,11 @@ export async function exportarRegistrosAExcel({
       });
 
       const accionesTxt = (r.acciones_correctivas ?? [])
-        .map((a) => `${a.parametroLabel}: ${a.accionesEtiquetas.join('; ')}${a.notaAdicional ? ` (${a.notaAdicional})` : ''}`)
+        .map((a) => {
+          const txt = formatearAccionCorrectiva(a);
+          return txt ? `${a.parametroLabel}: ${txt}` : '';
+        })
+        .filter(Boolean)
         .join(' | ');
 
       fila.acciones_pip = accionesTxt || r.correccion_fuera_norma || '';
@@ -445,7 +450,11 @@ export function exportarRegistrosACSV(registros: RegistroPTAP[]): string {
   const rows = lista.map((r) => {
     const d = new Date(r.fechaISO);
     const accionesTxt = (r.acciones_correctivas ?? [])
-      .map((a) => `${a.parametroLabel}: ${a.accionesEtiquetas.join('; ')}`)
+      .map((a) => {
+        const txt = formatearAccionCorrectiva(a);
+        return txt ? `${a.parametroLabel}: ${txt}` : '';
+      })
+      .filter(Boolean)
       .join(' | ');
     const estado = peorEstado(r);
     return [
