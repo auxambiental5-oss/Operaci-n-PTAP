@@ -27,6 +27,7 @@ import {
   obtenerValorLimiteNumerico,
   textoFechaLocal,
 } from '../ptap/constants';
+import { calcularBalanceFlujos } from '../ptap/flujos';
 import type { AlertaSupervisor, RegistroPTAP } from '../ptap/types';
 
 interface DashboardViewProps {
@@ -37,7 +38,7 @@ interface DashboardViewProps {
   onIrAAlertas: () => void;
 }
 
-type RangoDias = '7' | '14' | '30' | 'todo' | 'personalizado';
+type RangoDias = '1' | '7' | '14' | '30' | 'todo' | 'personalizado';
 
 const COLOR_VERDE = '#16A34A';
 const COLOR_AMBAR = '#D97706';
@@ -58,7 +59,8 @@ export function DashboardView({
   const [fechaHasta, setFechaHasta] = useState(() => textoFechaLocal(new Date()));
   const [puntoTendencia, setPuntoTendencia] = useState<string>('salida_ptap');
   const [parametroTendencia, setParametroTendencia] = useState<string>('salida_ptap_turb');
-  const [modoTotalizador, setModoTotalizador] = useState<'delta' | 'acumulado'>('delta');
+  const [agrupacionBalance, setAgrupacionBalance] = useState<'auto' | 'dia' | 'lectura'>('auto');
+  const [vistaRelacion, setVistaRelacion] = useState<'serie' | 'resumen'>('serie');
 
   const aplicarRangoRapido = (nuevo: Exclude<RangoDias, 'personalizado'>) => {
     setRango(nuevo);
@@ -71,6 +73,8 @@ export function DashboardView({
       setFechaHasta(textoFechaLocal(new Date()));
     }
   };
+
+  const esUnSoloDia = Boolean(fechaDesde && fechaHasta && fechaDesde === fechaHasta);
 
   const camposTendenciaDelPunto = useMemo(
     () => CAMPOS_PUNTOS.filter((c) => c.punto === puntoTendencia && Boolean(c.tipo)),
@@ -87,7 +91,7 @@ export function DashboardView({
       (a, b) => new Date(a.fechaISO).getTime() - new Date(b.fechaISO).getTime()
     );
     if (rango === 'todo') return sorted;
-    if (rango === 'personalizado') {
+    if (rango === 'personalizado' || rango === '1') {
       return sorted.filter((r) => {
         const dia = textoFechaLocal(new Date(r.fechaISO));
         if (fechaDesde && dia < fechaDesde) return false;
@@ -96,101 +100,58 @@ export function DashboardView({
       });
     }
     const dias = Number(rango);
-    const corte = Date.now() - dias * 86_400_000;
-    return sorted.filter((r) => new Date(r.fechaISO).getTime() >= corte);
+    const desdeStr = textoFechaLocal(new Date(Date.now() - (dias - 1) * 86_400_000));
+    return sorted.filter((r) => textoFechaLocal(new Date(r.fechaISO)) >= desdeStr);
   }, [registros, rango, fechaDesde, fechaHasta]);
 
-  const datosFlujosTotalizadores = useMemo(() => {
-    let prevTotSalida: number | null = null;
-    let prevTotConsumo: number | null = null;
+  const balanceAgua = useMemo(
+    () => calcularBalanceFlujos(registros, registrosFiltrados),
+    [registros, registrosFiltrados]
+  );
 
-    // Sembrar totalizador previo desde el registro inmediatamente anterior al rango
-    const ordenGlobal = [...registros].sort(
-      (a, b) => new Date(a.fechaISO).getTime() - new Date(b.fechaISO).getTime()
-    );
-    const primerTs =
-      registrosFiltrados.length > 0 ? new Date(registrosFiltrados[0].fechaISO).getTime() : 0;
-    if (primerTs > 0) {
-      ordenGlobal.forEach((r) => {
-        if (new Date(r.fechaISO).getTime() < primerTs) {
-          const s = parseFloat(r.totalizador_salida || '');
-          if (!Number.isNaN(s)) prevTotSalida = s;
-          const c = parseFloat(r.totalizador_consumo || '');
-          if (!Number.isNaN(c)) prevTotConsumo = c;
-        }
-      });
+  const datosFlujosTotalizadores = balanceAgua.porLectura;
+  const datosBalanceDiario = balanceAgua.porDia;
+  const resumenFlujos = balanceAgua.resumen;
+
+  const modoBalanceEfectivo: 'dia' | 'lectura' =
+    agrupacionBalance === 'auto'
+      ? esUnSoloDia || datosBalanceDiario.length <= 1
+        ? 'lectura'
+        : 'dia'
+      : agrupacionBalance;
+
+  const serieBalanceActiva = useMemo(() => {
+    if (modoBalanceEfectivo === 'dia') {
+      return datosBalanceDiario.map((d) => ({
+        etiqueta: d.etiqueta,
+        tratada: d.tratada,
+        consumida: d.consumida,
+        balance: d.balance,
+        relacionPct: d.relacionPct,
+      }));
     }
+    return datosFlujosTotalizadores
+      .filter((d) => d.deltaSalida !== null || d.deltaConsumo !== null)
+      .map((d) => ({
+        etiqueta: esUnSoloDia ? d.hora : d.etiqueta,
+        tratada: d.deltaSalida ?? 0,
+        consumida: d.deltaConsumo ?? 0,
+        balance: d.balance ?? 0,
+        relacionPct: d.relacionPct,
+      }));
+  }, [modoBalanceEfectivo, datosBalanceDiario, datosFlujosTotalizadores, esUnSoloDia]);
 
-    return registrosFiltrados.map((r) => {
-      const etiqueta = `${formatearFechaCorta(r.fechaISO)} ${formatearHora(r.fechaISO)}`;
-      const bocatomaNum = parseFloat(r.caudal_bocatoma || '');
-      const salidaCaudalNum = parseFloat(r.caudal_salida || '');
-      const totSalNum = parseFloat(r.totalizador_salida || '');
-      const totConsNum = parseFloat(r.totalizador_consumo || '');
-
-      let deltaSalida: number | null = null;
-      const calcSal = parseFloat(r.agua_tratada_calculada || '');
-      if (!Number.isNaN(calcSal) && calcSal >= 0) {
-        deltaSalida = calcSal;
-      } else if (!Number.isNaN(totSalNum) && prevTotSalida !== null && totSalNum >= prevTotSalida) {
-        deltaSalida = Number((totSalNum - prevTotSalida).toFixed(2));
-      }
-      if (!Number.isNaN(totSalNum)) prevTotSalida = totSalNum;
-
-      let deltaConsumo: number | null = null;
-      const calcCons = parseFloat(r.consumo_calculado || '');
-      if (!Number.isNaN(calcCons) && calcCons >= 0) {
-        deltaConsumo = calcCons;
-      } else if (!Number.isNaN(totConsNum) && prevTotConsumo !== null && totConsNum >= prevTotConsumo) {
-        deltaConsumo = Number((totConsNum - prevTotConsumo).toFixed(2));
-      }
-      if (!Number.isNaN(totConsNum)) prevTotConsumo = totConsNum;
-
-      return {
-        etiqueta,
-        caudalBocatoma: Number.isNaN(bocatomaNum) ? null : bocatomaNum,
-        caudalSalida: Number.isNaN(salidaCaudalNum) ? null : salidaCaudalNum,
-        totalizadorSalida: Number.isNaN(totSalNum) ? null : totSalNum,
-        totalizadorConsumo: Number.isNaN(totConsNum) ? null : totConsNum,
-        deltaSalida,
-        deltaConsumo,
-      };
-    });
-  }, [registros, registrosFiltrados]);
-
-  const resumenFlujos = useMemo(() => {
-    const boc = datosFlujosTotalizadores
-      .map((d) => d.caudalBocatoma)
-      .filter((v): v is number => v !== null);
-    const sal = datosFlujosTotalizadores
-      .map((d) => d.caudalSalida)
-      .filter((v): v is number => v !== null);
-    const hayCaudales = boc.length > 0 || sal.length > 0;
-    const hayTotalizadores = datosFlujosTotalizadores.some(
-      (d) => d.totalizadorSalida !== null || d.totalizadorConsumo !== null
-    );
-    const hayDeltas = datosFlujosTotalizadores.some(
-      (d) => d.deltaSalida !== null || d.deltaConsumo !== null
-    );
-    const promBoc = boc.length > 0 ? boc.reduce((a, b) => a + b, 0) / boc.length : null;
-    const promSal = sal.length > 0 ? sal.reduce((a, b) => a + b, 0) / sal.length : null;
-    const prodTotal = datosFlujosTotalizadores.reduce((s, d) => s + (d.deltaSalida ?? 0), 0);
-    const consTotal = datosFlujosTotalizadores.reduce((s, d) => s + (d.deltaConsumo ?? 0), 0);
-    const ultimoTotSal = [...datosFlujosTotalizadores].reverse().find((d) => d.totalizadorSalida !== null)?.totalizadorSalida ?? null;
-    const ultimoTotCons = [...datosFlujosTotalizadores].reverse().find((d) => d.totalizadorConsumo !== null)?.totalizadorConsumo ?? null;
-
-    return {
-      hayCaudales,
-      hayTotalizadores,
-      hayDeltas,
-      promBoc,
-      promSal,
-      prodTotal,
-      consTotal,
-      ultimoTotSal,
-      ultimoTotCons,
-    };
-  }, [datosFlujosTotalizadores]);
+  const datosResumenTotales = useMemo(() => {
+    return [
+      { name: 'Tratada PTAP', valor: resumenFlujos.prodTotal, color: COLOR_VERDE },
+      { name: 'Consumo Planta', valor: resumenFlujos.consTotal, color: COLOR_LINEA },
+      {
+        name: resumenFlujos.balanceTotal >= 0 ? 'Superávit (Reserva)' : 'Déficit',
+        valor: Math.abs(resumenFlujos.balanceTotal),
+        color: resumenFlujos.balanceTotal >= 0 ? '#0284C7' : COLOR_ROJO,
+      },
+    ];
+  }, [resumenFlujos]);
 
   const kpis = useMemo(() => {
     const stats = calcularCumplimiento(registrosFiltrados);
@@ -329,6 +290,7 @@ export function DashboardView({
           </div>
           <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1">
             {([
+              ['1', 'Hoy'],
               ['7', '7 días'],
               ['14', '14 días'],
               ['30', '30 días'],
@@ -398,11 +360,15 @@ export function DashboardView({
               Ver todo
             </button>
           )}
-          {rango === 'personalizado' && (
+          {esUnSoloDia ? (
+            <span className="pb-1.5 text-xs font-medium text-[#C8102E]">
+              Vista de un solo día ({fechaDesde})
+            </span>
+          ) : rango === 'personalizado' ? (
             <span className="pb-1.5 text-xs font-medium text-[#C8102E]">
               Rango personalizado activo
             </span>
-          )}
+          ) : null}
         </div>
       </div>
 
@@ -575,23 +541,340 @@ export function DashboardView({
         )}
       </section>
 
-      {/* Ingreso de Agua, Flujos y Totalizadores */}
+      {/* Balance y relación: Agua tratada PTAP vs Consumida en planta */}
+      <section className="space-y-4">
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900">
+              Balance y relación: agua tratada vs. consumida
+            </h2>
+            <p className="text-xs text-slate-500">
+              {esUnSoloDia
+                ? `Comparativo y proporción del día ${fechaDesde} (m³ producidos en PTAP frente a m³ consumidos en planta).`
+                : 'Comparativo y proporción para el rango de días seleccionado (use Desde / Hasta o "Hoy" para ver un solo día).'}
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-1 rounded-lg bg-slate-100 p-1">
+            {([
+              ['auto', 'Automático'],
+              ['dia', 'Por día'],
+              ['lectura', 'Por lectura'],
+            ] as const).map(([val, lbl]) => (
+              <button
+                key={val}
+                type="button"
+                onClick={() => setAgrupacionBalance(val)}
+                className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                  agrupacionBalance === val
+                    ? 'bg-white text-slate-900 shadow-xs'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {lbl}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Resumen numérico de balance y relación */}
+        <div className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-slate-200 bg-slate-200 lg:grid-cols-4">
+          <div className="bg-white px-4 py-3.5">
+            <div className="text-xs font-medium text-slate-500">Agua tratada (PTAP)</div>
+            <div className="mt-1 font-mono text-xl font-bold text-emerald-700 tabular-nums">
+              {resumenFlujos.prodTotal.toLocaleString('es-CO', { maximumFractionDigits: 1 })}{' '}
+              <span className="text-xs font-normal text-slate-500">m³</span>
+            </div>
+            <div className="mt-0.5 text-[11px] text-slate-500 tabular-nums">
+              {resumenFlujos.diasConDatos > 1 && resumenFlujos.promTratadaDiaria !== null
+                ? `Prom. ${resumenFlujos.promTratadaDiaria.toLocaleString('es-CO')} m³/día`
+                : 'Total del período'}
+            </div>
+          </div>
+
+          <div className="bg-white px-4 py-3.5">
+            <div className="text-xs font-medium text-slate-500">Agua consumida (planta)</div>
+            <div className="mt-1 font-mono text-xl font-bold text-slate-900 tabular-nums">
+              {resumenFlujos.consTotal.toLocaleString('es-CO', { maximumFractionDigits: 1 })}{' '}
+              <span className="text-xs font-normal text-slate-500">m³</span>
+            </div>
+            <div className="mt-0.5 text-[11px] text-slate-500 tabular-nums">
+              {resumenFlujos.diasConDatos > 1 && resumenFlujos.promConsumoDiario !== null
+                ? `Prom. ${resumenFlujos.promConsumoDiario.toLocaleString('es-CO')} m³/día`
+                : 'Total del período'}
+            </div>
+          </div>
+
+          <div className="bg-white px-4 py-3.5">
+            <div className="text-xs font-medium text-slate-500">Balance neto (T − C)</div>
+            <div
+              className={`mt-1 font-mono text-xl font-bold tabular-nums ${
+                resumenFlujos.balanceTotal >= 0 ? 'text-sky-700' : 'text-red-700'
+              }`}
+            >
+              {resumenFlujos.balanceTotal >= 0 ? '+' : ''}
+              {resumenFlujos.balanceTotal.toLocaleString('es-CO', { maximumFractionDigits: 1 })}{' '}
+              <span className="text-xs font-normal text-slate-500">m³</span>
+            </div>
+            <div className="mt-0.5 text-[11px] text-slate-500">
+              {resumenFlujos.balanceTotal > 0
+                ? 'Reserva / producción excedente'
+                : resumenFlujos.balanceTotal < 0
+                ? 'Consumo superior a producción'
+                : 'Equilibrio exacto'}
+            </div>
+          </div>
+
+          <div className="bg-white px-4 py-3.5">
+            <div className="text-xs font-medium text-slate-500">Relación consumo / tratada</div>
+            <div
+              className={`mt-1 font-mono text-xl font-bold tabular-nums ${
+                resumenFlujos.relacionGlobalPct === null
+                  ? 'text-slate-400'
+                  : resumenFlujos.relacionGlobalPct <= 100
+                  ? 'text-emerald-700'
+                  : 'text-red-700'
+              }`}
+            >
+              {resumenFlujos.relacionGlobalPct !== null
+                ? `${resumenFlujos.relacionGlobalPct.toFixed(1)}%`
+                : '—'}
+            </div>
+            <div className="mt-0.5 text-[11px] text-slate-500">
+              {resumenFlujos.razonTexto || 'Sin base de agua tratada'}
+            </div>
+          </div>
+        </div>
+
+        {/* Gráficas de comparativo y relación */}
+        <div className="grid gap-6 lg:grid-cols-2">
+          {/* Comparativo Tratada vs Consumida */}
+          <div className="rounded-lg border border-slate-200 bg-white p-5">
+            <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">
+                  Agua tratada vs. consumida ({modoBalanceEfectivo === 'dia' ? 'por día' : 'por lectura'})
+                </h3>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  {modoBalanceEfectivo === 'dia'
+                    ? `${datosBalanceDiario.length} día(s) con datos de totalizadores`
+                    : `${serieBalanceActiva.length} lectura(s) con cálculo de volumen`}
+                </p>
+              </div>
+              <span className="font-mono text-xs text-slate-400">m³</span>
+            </div>
+
+            {serieBalanceActiva.length === 0 ? (
+              <div className="flex h-64 items-center justify-center px-4 text-center text-xs text-slate-400">
+                Se requieren lecturas de totalizador (salida o consumo) para graficar el balance de agua en este período.
+              </div>
+            ) : (
+              <div className="h-64 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart
+                    data={serieBalanceActiva}
+                    margin={{ top: 10, right: 12, left: -8, bottom: 5 }}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
+                    <XAxis
+                      dataKey="etiqueta"
+                      tick={{ fontSize: 10, fill: '#64748B' }}
+                      tickLine={false}
+                      minTickGap={20}
+                    />
+                    <YAxis tick={{ fontSize: 10, fill: '#64748B' }} tickLine={false} />
+                    <Tooltip
+                      contentStyle={{
+                        borderRadius: '8px',
+                        border: '1px solid #E2E8F0',
+                        fontSize: '12px',
+                      }}
+                      formatter={(val: unknown, name: unknown) => [
+                        `${Number(val ?? 0).toLocaleString('es-CO', { maximumFractionDigits: 2 })} m³`,
+                        String(name ?? ''),
+                      ]}
+                    />
+                    <Legend wrapperStyle={{ fontSize: '12px' }} />
+                    <Bar
+                      dataKey="tratada"
+                      name="Agua tratada PTAP (m³)"
+                      fill={COLOR_VERDE}
+                      radius={[3, 3, 0, 0]}
+                    />
+                    <Bar
+                      dataKey="consumida"
+                      name="Agua consumida planta (m³)"
+                      fill={COLOR_LINEA}
+                      radius={[3, 3, 0, 0]}
+                    />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            )}
+          </div>
+
+          {/* Gráfica de Relación % o Totales del período */}
+          <div className="rounded-lg border border-slate-200 bg-white p-5">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h3 className="text-sm font-semibold text-slate-900">
+                  {vistaRelacion === 'serie'
+                    ? `Relación consumo / tratada (${modoBalanceEfectivo === 'dia' ? 'por día' : 'por lectura'})`
+                    : 'Resumen total del período seleccionado'}
+                </h3>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  {vistaRelacion === 'serie'
+                    ? '100% indica consumo igual a producción; >100% indica consumo mayor.'
+                    : 'Comparación acumulada de m³ tratados, consumidos y balance neto.'}
+                </p>
+              </div>
+              <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setVistaRelacion('serie')}
+                  className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    vistaRelacion === 'serie'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Relación %
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setVistaRelacion('resumen')}
+                  className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
+                    vistaRelacion === 'resumen'
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Totales m³
+                </button>
+              </div>
+            </div>
+
+            {!resumenFlujos.hayDeltas ? (
+              <div className="flex h-64 items-center justify-center px-4 text-center text-xs text-slate-400">
+                Sin datos suficientes de totalizadores para calcular la relación consumo / producción.
+              </div>
+            ) : vistaRelacion === 'serie' ? (
+              serieBalanceActiva.filter((d) => d.relacionPct !== null).length === 0 ? (
+                <div className="flex h-64 items-center justify-center px-4 text-center text-xs text-slate-400">
+                  Se requieren valores de agua tratada mayores a 0 m³ para calcular el porcentaje de relación.
+                </div>
+              ) : (
+                <div className="h-64 w-full">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <BarChart
+                      data={serieBalanceActiva.filter((d) => d.relacionPct !== null)}
+                      margin={{ top: 10, right: 16, left: -10, bottom: 5 }}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
+                      <XAxis
+                        dataKey="etiqueta"
+                        tick={{ fontSize: 10, fill: '#64748B' }}
+                        tickLine={false}
+                        minTickGap={20}
+                      />
+                      <YAxis
+                        tick={{ fontSize: 10, fill: '#64748B' }}
+                        tickLine={false}
+                        tickFormatter={(v) => `${v}%`}
+                      />
+                      <Tooltip
+                        contentStyle={{
+                          borderRadius: '8px',
+                          border: '1px solid #E2E8F0',
+                          fontSize: '12px',
+                        }}
+                        formatter={(val: unknown) => [`${Number(val ?? 0).toFixed(1)}%`, 'Consumo / Tratada']}
+                      />
+                      <ReferenceLine
+                        y={100}
+                        stroke={COLOR_ROJO}
+                        strokeDasharray="4 4"
+                        label={{
+                          value: '100%',
+                          position: 'insideTopRight',
+                          fill: COLOR_ROJO,
+                          fontSize: 10,
+                        }}
+                      />
+                      <Bar dataKey="relacionPct" name="Relación (%)" radius={[3, 3, 0, 0]}>
+                        {serieBalanceActiva
+                          .filter((d) => d.relacionPct !== null)
+                          .map((entry, idx) => (
+                            <Cell
+                              key={`${entry.etiqueta}_${idx}`}
+                              fill={(entry.relacionPct ?? 0) <= 100 ? COLOR_VERDE : COLOR_ROJO}
+                            />
+                          ))}
+                      </Bar>
+                    </BarChart>
+                  </ResponsiveContainer>
+                </div>
+              )
+            ) : (
+              <div className="h-64 w-full">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart
+                    data={datosResumenTotales}
+                    margin={{ top: 10, right: 16, left: -4, bottom: 5 }}
+                  >
+                    <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
+                    <XAxis dataKey="name" tick={{ fontSize: 11, fill: '#475569' }} tickLine={false} />
+                    <YAxis tick={{ fontSize: 10, fill: '#64748B' }} tickLine={false} />
+                    <Tooltip
+                      contentStyle={{
+                        borderRadius: '8px',
+                        border: '1px solid #E2E8F0',
+                        fontSize: '12px',
+                      }}
+                      formatter={(val: unknown) => [
+                        `${Number(val ?? 0).toLocaleString('es-CO', { maximumFractionDigits: 2 })} m³`,
+                        'Volumen',
+                      ]}
+                    />
+                    <Bar dataKey="valor" name="Volumen (m³)" radius={[4, 4, 0, 0]}>
+                      {datosResumenTotales.map((entry) => (
+                        <Cell key={entry.name} fill={entry.color} />
+                      ))}
+                    </Bar>
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* Caudales instantáneos y totalizadores acumulados */}
       <section className="space-y-4">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
           <div>
             <h2 className="text-base font-semibold text-slate-900">
-              Ingreso de agua, flujos y totalizadores
+              Caudales y totalizadores acumulados
             </h2>
             <p className="text-xs text-slate-500">
-              Comparativo de caudales (L/s) y volúmenes producidos / consumidos (m³) en el período seleccionado.
+              Seguimiento de caudales instantáneos (L/s) y lectura acumulada de medidores (m³).
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 font-mono tabular-nums">
             {resumenFlujos.ultimoTotSal !== null && (
-              <span>Últ. Salida: <strong className="text-slate-900">{resumenFlujos.ultimoTotSal.toLocaleString('es-CO')} m³</strong></span>
+              <span>
+                Últ. Salida:{' '}
+                <strong className="text-slate-900">
+                  {resumenFlujos.ultimoTotSal.toLocaleString('es-CO')} m³
+                </strong>
+              </span>
             )}
             {resumenFlujos.ultimoTotCons !== null && (
-              <span>Últ. Consumo: <strong className="text-slate-900">{resumenFlujos.ultimoTotCons.toLocaleString('es-CO')} m³</strong></span>
+              <span>
+                Últ. Consumo:{' '}
+                <strong className="text-slate-900">
+                  {resumenFlujos.ultimoTotCons.toLocaleString('es-CO')} m³
+                </strong>
+              </span>
             )}
           </div>
         </div>
@@ -605,9 +888,13 @@ export function DashboardView({
                   Caudales: Bocatoma vs Salida PTAP
                 </h3>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  {resumenFlujos.promBoc !== null ? `Prom. bocatoma: ${resumenFlujos.promBoc.toFixed(2)} L/s` : 'Sin prom. bocatoma'}
+                  {resumenFlujos.promBoc !== null
+                    ? `Prom. bocatoma: ${resumenFlujos.promBoc.toFixed(2)} L/s`
+                    : 'Sin prom. bocatoma'}
                   {' · '}
-                  {resumenFlujos.promSal !== null ? `Prom. salida: ${resumenFlujos.promSal.toFixed(2)} L/s` : 'Sin prom. salida'}
+                  {resumenFlujos.promSal !== null
+                    ? `Prom. salida: ${resumenFlujos.promSal.toFixed(2)} L/s`
+                    : 'Sin prom. salida'}
                 </p>
               </div>
               <span className="font-mono text-xs text-slate-400">L/s</span>
@@ -664,93 +951,21 @@ export function DashboardView({
             )}
           </div>
 
-          {/* Gráfico de Totalizadores y Volúmenes */}
+          {/* Gráfico de Totalizadores acumulados */}
           <div className="rounded-lg border border-slate-200 bg-white p-5">
-            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+            <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
               <div>
                 <h3 className="text-sm font-semibold text-slate-900">
-                  {modoTotalizador === 'delta'
-                    ? 'Agua tratada producida vs Consumo'
-                    : 'Totalizadores acumulados'}
+                  Totalizadores acumulados
                 </h3>
                 <p className="mt-0.5 text-xs text-slate-500">
-                  {modoTotalizador === 'delta'
-                    ? `Total período — Salida: ${resumenFlujos.prodTotal.toFixed(1)} m³ · Consumo: ${resumenFlujos.consTotal.toFixed(1)} m³`
-                    : 'Lecturas acumuladas de medidores (m³)'}
+                  Lecturas acumuladas de medidores de salida PTAP y consumo (m³).
                 </p>
               </div>
-
-              <div className="flex items-center gap-1 rounded-lg bg-slate-100 p-0.5">
-                <button
-                  type="button"
-                  onClick={() => setModoTotalizador('delta')}
-                  className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                    modoTotalizador === 'delta'
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  Δ por lectura
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setModoTotalizador('acumulado')}
-                  className={`rounded-md px-2.5 py-1 text-[11px] font-semibold transition-colors whitespace-nowrap shrink-0 ${
-                    modoTotalizador === 'acumulado'
-                      ? 'bg-white text-slate-900 shadow-xs'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  Acumulado
-                </button>
-              </div>
+              <span className="font-mono text-xs text-slate-400">m³</span>
             </div>
 
-            {modoTotalizador === 'delta' ? (
-              !resumenFlujos.hayDeltas ? (
-                <div className="flex h-64 items-center justify-center text-xs text-slate-400">
-                  Se requieren al menos dos lecturas de totalizador para calcular volúmenes.
-                </div>
-              ) : (
-                <div className="h-64 w-full">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart
-                      data={datosFlujosTotalizadores}
-                      margin={{ top: 10, right: 12, left: -12, bottom: 5 }}
-                    >
-                      <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
-                      <XAxis
-                        dataKey="etiqueta"
-                        tick={{ fontSize: 10, fill: '#64748B' }}
-                        tickLine={false}
-                        minTickGap={26}
-                      />
-                      <YAxis tick={{ fontSize: 10, fill: '#64748B' }} tickLine={false} />
-                      <Tooltip
-                        contentStyle={{
-                          borderRadius: '8px',
-                          border: '1px solid #E2E8F0',
-                          fontSize: '12px',
-                        }}
-                      />
-                      <Legend wrapperStyle={{ fontSize: '12px' }} />
-                      <Bar
-                        dataKey="deltaSalida"
-                        name="Salida PTAP (Δ m³)"
-                        fill={COLOR_VERDE}
-                        radius={[3, 3, 0, 0]}
-                      />
-                      <Bar
-                        dataKey="deltaConsumo"
-                        name="Consumo Planta (Δ m³)"
-                        fill={COLOR_LINEA}
-                        radius={[3, 3, 0, 0]}
-                      />
-                    </BarChart>
-                  </ResponsiveContainer>
-                </div>
-              )
-            ) : !resumenFlujos.hayTotalizadores ? (
+            {!resumenFlujos.hayTotalizadores ? (
               <div className="flex h-64 items-center justify-center text-xs text-slate-400">
                 No hay lecturas de totalizadores en este período.
               </div>

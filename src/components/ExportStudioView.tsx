@@ -3,6 +3,7 @@ import {
   Bar,
   BarChart,
   CartesianGrid,
+  Cell,
   Legend,
   Line,
   LineChart,
@@ -23,6 +24,7 @@ import {
   obtenerValorLimiteNumerico,
   textoFechaLocal,
 } from '../ptap/constants';
+import { calcularBalanceFlujos } from '../ptap/flujos';
 import {
   capturarSvgComoPng,
   exportarRegistrosACSV,
@@ -38,10 +40,12 @@ interface ExportStudioViewProps {
 }
 
 const PARAMETROS_FLUJOS_DEF = [
+  { id: 'flujo_balance_diario', label: 'Balance diario: Tratada vs Consumo (m³)' },
+  { id: 'flujo_relacion_pct', label: 'Relación Consumo / Tratada (%)' },
   { id: 'flujo_caudales_comp', label: 'Caudales Bocatoma vs Salida (L/s)' },
   { id: 'flujo_caudal_bocatoma', label: 'Caudal desde Bocatoma (L/s)' },
   { id: 'flujo_caudal_salida', label: 'Caudal Salida PTAP (L/s)' },
-  { id: 'flujo_deltas_comp', label: 'Volúmenes Δ Salida vs Consumo (m³)' },
+  { id: 'flujo_deltas_comp', label: 'Volúmenes Δ por lectura (m³)' },
   { id: 'flujo_totalizador_salida', label: 'Totalizador Salida PTAP (m³)' },
   { id: 'flujo_totalizador_consumo', label: 'Totalizador Consumo Planta (m³)' },
 ] as const;
@@ -49,12 +53,13 @@ const PARAMETROS_FLUJOS_DEF = [
 const PARAMETROS_FLUJOS_IDS = PARAMETROS_FLUJOS_DEF.map((f) => f.id);
 
 const PARAMETROS_INICIALES = [
+  'flujo_balance_diario',
+  'flujo_relacion_pct',
   'salida_ptap_turb',
   'tanque1_turb',
   'tanque1_cloro',
   'red_distribucion_cloro',
   'flujo_caudales_comp',
-  'flujo_deltas_comp',
 ];
 
 export function ExportStudioView({
@@ -95,7 +100,7 @@ export function ExportStudioView({
     return [...registros]
       .sort((a, b) => new Date(a.fechaISO).getTime() - new Date(b.fechaISO).getTime())
       .filter((r) => {
-        const dia = r.fechaISO.slice(0, 10);
+        const dia = textoFechaLocal(new Date(r.fechaISO));
         if (fechaDesde && dia < fechaDesde) return false;
         if (fechaHasta && dia > fechaHasta) return false;
         return true;
@@ -104,7 +109,7 @@ export function ExportStudioView({
 
   const alertasEnRango = useMemo(() => {
     return alertas.filter((a) => {
-      const dia = a.fechaISO.slice(0, 10);
+      const dia = textoFechaLocal(new Date(a.fechaISO));
       if (fechaDesde && dia < fechaDesde) return false;
       if (fechaHasta && dia > fechaHasta) return false;
       return true;
@@ -123,61 +128,14 @@ export function ExportStudioView({
     [parametrosSel]
   );
 
-  const datosFlujosRango = useMemo(() => {
-    let prevTotSalida: number | null = null;
-    let prevTotConsumo: number | null = null;
-    const ordenGlobal = [...registros].sort(
-      (a, b) => new Date(a.fechaISO).getTime() - new Date(b.fechaISO).getTime()
-    );
-    const primerTs =
-      registrosEnRango.length > 0 ? new Date(registrosEnRango[0].fechaISO).getTime() : 0;
-    if (primerTs > 0) {
-      ordenGlobal.forEach((r) => {
-        if (new Date(r.fechaISO).getTime() < primerTs) {
-          const s = parseFloat(r.totalizador_salida || '');
-          if (!Number.isNaN(s)) prevTotSalida = s;
-          const c = parseFloat(r.totalizador_consumo || '');
-          if (!Number.isNaN(c)) prevTotConsumo = c;
-        }
-      });
-    }
+  const balanceFlujos = useMemo(
+    () => calcularBalanceFlujos(registros, registrosEnRango),
+    [registros, registrosEnRango]
+  );
 
-    return registrosEnRango.map((r) => {
-      const etiqueta = `${formatearFechaCorta(r.fechaISO)} ${formatearHora(r.fechaISO)}`;
-      const boc = parseFloat(r.caudal_bocatoma || '');
-      const sal = parseFloat(r.caudal_salida || '');
-      const totSal = parseFloat(r.totalizador_salida || '');
-      const totCons = parseFloat(r.totalizador_consumo || '');
-
-      let deltaSalida: number | null = null;
-      const calcSal = parseFloat(r.agua_tratada_calculada || '');
-      if (!Number.isNaN(calcSal) && calcSal >= 0) {
-        deltaSalida = calcSal;
-      } else if (!Number.isNaN(totSal) && prevTotSalida !== null && totSal >= prevTotSalida) {
-        deltaSalida = Number((totSal - prevTotSalida).toFixed(2));
-      }
-      if (!Number.isNaN(totSal)) prevTotSalida = totSal;
-
-      let deltaConsumo: number | null = null;
-      const calcCons = parseFloat(r.consumo_calculado || '');
-      if (!Number.isNaN(calcCons) && calcCons >= 0) {
-        deltaConsumo = calcCons;
-      } else if (!Number.isNaN(totCons) && prevTotConsumo !== null && totCons >= prevTotConsumo) {
-        deltaConsumo = Number((totCons - prevTotConsumo).toFixed(2));
-      }
-      if (!Number.isNaN(totCons)) prevTotConsumo = totCons;
-
-      return {
-        etiqueta,
-        caudalBocatoma: Number.isNaN(boc) ? null : boc,
-        caudalSalida: Number.isNaN(sal) ? null : sal,
-        totalizadorSalida: Number.isNaN(totSal) ? null : totSal,
-        totalizadorConsumo: Number.isNaN(totCons) ? null : totCons,
-        deltaSalida,
-        deltaConsumo,
-      };
-    });
-  }, [registros, registrosEnRango]);
+  const datosFlujosRango = balanceFlujos.porLectura;
+  const datosBalanceDiario = balanceFlujos.porDia;
+  const resumenBalance = balanceFlujos.resumen;
 
   const rangoTexto =
     fechaDesde || fechaHasta
@@ -308,6 +266,7 @@ export function ExportStudioView({
             <div className="mb-1 text-xs font-semibold text-slate-700">Atajos de rango</div>
             <div className="flex flex-wrap gap-1.5">
               {([
+                [1, 'Hoy'],
                 [7, '7 días'],
                 [14, '14 días'],
                 [30, '30 días'],
@@ -471,6 +430,126 @@ export function ExportStudioView({
         <div ref={chartsContainerRef} className="grid gap-5 lg:grid-cols-2">
           {flujosSeleccionados.map((f) => {
             const tituloGrafico = `${f.label} (${rangoTexto})`;
+
+            if (f.id === 'flujo_balance_diario') {
+              const usarLectura =
+                Boolean(fechaDesde && fechaHasta && fechaDesde === fechaHasta) ||
+                datosBalanceDiario.length <= 1;
+              const serie = usarLectura
+                ? datosFlujosRango
+                    .filter((d) => d.deltaSalida !== null || d.deltaConsumo !== null)
+                    .map((d) => ({
+                      etiqueta: fechaDesde && fechaDesde === fechaHasta ? d.hora : d.etiqueta,
+                      tratada: d.deltaSalida ?? 0,
+                      consumida: d.deltaConsumo ?? 0,
+                    }))
+                : datosBalanceDiario;
+
+              return (
+                <div
+                  key={f.id}
+                  data-chart-title={tituloGrafico}
+                  className="rounded-lg border border-slate-200 bg-white p-4 print-break-inside-avoid"
+                >
+                  <div className="mb-3 flex items-baseline justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-semibold text-slate-900">{f.label}</h3>
+                      <p className="text-[11px] text-slate-500">
+                        Tratada: {resumenBalance.prodTotal.toFixed(1)} m³ · Consumida:{' '}
+                        {resumenBalance.consTotal.toFixed(1)} m³
+                      </p>
+                    </div>
+                    <span className="font-mono text-xs text-slate-500">
+                      {usarLectura ? 'm³ / lectura' : 'm³ / día'}
+                    </span>
+                  </div>
+                  {serie.length === 0 ? (
+                    <div className="flex h-52 items-center justify-center text-xs text-slate-400">
+                      Se requieren al menos dos lecturas de totalizador
+                    </div>
+                  ) : (
+                    <div className="h-56 w-full">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart data={serie} margin={{ top: 8, right: 16, left: -8, bottom: 4 }}>
+                          <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
+                          <XAxis dataKey="etiqueta" tick={{ fontSize: 10, fill: '#64748B' }} minTickGap={20} tickLine={false} />
+                          <YAxis tick={{ fontSize: 10, fill: '#64748B' }} tickLine={false} />
+                          <Tooltip contentStyle={{ borderRadius: '8px', border: '1px solid #E2E8F0', fontSize: '12px' }} />
+                          <Legend wrapperStyle={{ fontSize: '11px' }} />
+                          <Bar dataKey="tratada" name="Tratada PTAP (m³)" fill="#16A34A" radius={[3, 3, 0, 0]} />
+                          <Bar dataKey="consumida" name="Consumo Planta (m³)" fill="#0F172A" radius={[3, 3, 0, 0]} />
+                        </BarChart>
+                      </ResponsiveContainer>
+                    </div>
+                  )}
+                </div>
+              );
+            }
+
+            if (f.id === 'flujo_relacion_pct') {
+              const usarLectura =
+                Boolean(fechaDesde && fechaHasta && fechaDesde === fechaHasta) ||
+                datosBalanceDiario.length <= 1;
+              const serie = (usarLectura
+                ? datosFlujosRango
+                    .filter((d) => d.relacionPct !== null)
+                    .map((d) => ({
+                      etiqueta: fechaDesde && fechaDesde === fechaHasta ? d.hora : d.etiqueta,
+                      relacionPct: d.relacionPct,
+                    }))
+                : datosBalanceDiario.filter((d) => d.relacionPct !== null)
+              );
+
+              return (
+                <div
+                  key={f.id}
+                  data-chart-title={tituloGrafico}
+                  className="rounded-lg border border-slate-200 bg-white p-4 print-break-inside-avoid"
+                >
+                  <div className="mb-3 flex items-baseline justify-between gap-2">
+                    <div>
+                      <h3 className="text-sm font-semibold text-slate-900">{f.label}</h3>
+                      <p className="text-[11px] text-slate-500">
+                        Global:{' '}
+                        {resumenBalance.relacionGlobalPct !== null
+                          ? `${resumenBalance.relacionGlobalPct.toFixed(1)}%`
+                          : '—'}
+                        {resumenBalance.razonTexto ? ` (${resumenBalance.razonTexto})` : ''}
+                      </p>
+                    </div>
+                    <span className="font-mono text-xs text-slate-500">%</span>
+                  </div>
+                  {serie.length === 0 ? (
+                    <div className="flex h-52 items-center justify-center text-xs text-slate-400">
+                      Se requieren datos de agua tratada &gt; 0 m³
+                    </div>
+                  ) : (
+                    <div className="h-56 w-full">
+                      <ResponsiveContainer width="100%" height="100%">
+                        <BarChart data={serie} margin={{ top: 8, right: 16, left: -8, bottom: 4 }}>
+                          <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" vertical={false} />
+                          <XAxis dataKey="etiqueta" tick={{ fontSize: 10, fill: '#64748B' }} minTickGap={20} tickLine={false} />
+                          <YAxis tick={{ fontSize: 10, fill: '#64748B' }} tickLine={false} tickFormatter={(v) => `${v}%`} />
+                          <Tooltip
+                            contentStyle={{ borderRadius: '8px', border: '1px solid #E2E8F0', fontSize: '12px' }}
+                            formatter={(val: unknown) => [`${Number(val ?? 0).toFixed(1)}%`, 'Consumo / Tratada']}
+                          />
+                          <ReferenceLine y={100} stroke="#DC2626" strokeDasharray="4 4" />
+                          <Bar dataKey="relacionPct" name="Consumo / Tratada (%)" radius={[3, 3, 0, 0]}>
+                            {serie.map((entry, idx) => (
+                              <Cell
+                                key={`${entry.etiqueta}_${idx}`}
+                                fill={(entry.relacionPct ?? 0) <= 100 ? '#16A34A' : '#DC2626'}
+                              />
+                            ))}
+                          </Bar>
+                        </BarChart>
+                      </ResponsiveContainer>
+                    </div>
+                  )}
+                </div>
+              );
+            }
 
             if (f.id === 'flujo_caudales_comp') {
               const hay = datosFlujosRango.some(
