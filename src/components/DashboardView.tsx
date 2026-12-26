@@ -59,7 +59,7 @@ export function DashboardView({
   const [fechaHasta, setFechaHasta] = useState(() => textoFechaLocal(new Date()));
   const [puntoTendencia, setPuntoTendencia] = useState<string>('salida_ptap');
   const [parametroTendencia, setParametroTendencia] = useState<string>('salida_ptap_turb');
-  const [agrupacionBalance, setAgrupacionBalance] = useState<'auto' | 'dia' | 'lectura'>('auto');
+  const [agrupacionBalance, setAgrupacionBalance] = useState<'auto' | 'dia' | 'lectura' | 'acumulado'>('auto');
   const [vistaRelacion, setVistaRelacion] = useState<'serie' | 'resumen'>('serie');
 
   const aplicarRangoRapido = (nuevo: Exclude<RangoDias, 'personalizado'>) => {
@@ -104,6 +104,43 @@ export function DashboardView({
     return sorted.filter((r) => textoFechaLocal(new Date(r.fechaISO)) >= desdeStr);
   }, [registros, rango, fechaDesde, fechaHasta]);
 
+  const hoyKey = textoFechaLocal(new Date());
+
+  const registrosHoy = useMemo(() => {
+    return [...registros]
+      .filter((r) => textoFechaLocal(new Date(r.fechaISO)) === hoyKey)
+      .sort((a, b) => new Date(a.fechaISO).getTime() - new Date(b.fechaISO).getTime());
+  }, [registros, hoyKey]);
+
+  const balanceHoy = useMemo(
+    () => calcularBalanceFlujos(registros, registrosHoy),
+    [registros, registrosHoy]
+  );
+
+  const ultimoDiaInfo = useMemo(() => {
+    if (registrosHoy.length > 0 || registros.length === 0) return null;
+    const ordenados = [...registros].sort(
+      (a, b) => new Date(a.fechaISO).getTime() - new Date(b.fechaISO).getTime()
+    );
+    const diaUltimo = textoFechaLocal(new Date(ordenados[ordenados.length - 1].fechaISO));
+    const regsUltimo = ordenados.filter(
+      (r) => textoFechaLocal(new Date(r.fechaISO)) === diaUltimo
+    );
+    const calc = calcularBalanceFlujos(registros, regsUltimo);
+    return {
+      diaKey: diaUltimo,
+      fechaLabel: formatearFechaCorta(regsUltimo[0].fechaISO),
+      resumen: calc.resumen,
+    };
+  }, [registros, registrosHoy]);
+
+  const irADiaEspecifico = (diaKey: string) => {
+    setFechaDesde(diaKey);
+    setFechaHasta(diaKey);
+    setRango('personalizado');
+    setAgrupacionBalance('lectura');
+  };
+
   const balanceAgua = useMemo(
     () => calcularBalanceFlujos(registros, registrosFiltrados),
     [registros, registrosFiltrados]
@@ -113,7 +150,7 @@ export function DashboardView({
   const datosBalanceDiario = balanceAgua.porDia;
   const resumenFlujos = balanceAgua.resumen;
 
-  const modoBalanceEfectivo: 'dia' | 'lectura' =
+  const modoBalanceEfectivo: 'dia' | 'lectura' | 'acumulado' =
     agrupacionBalance === 'auto'
       ? esUnSoloDia || datosBalanceDiario.length <= 1
         ? 'lectura'
@@ -129,6 +166,20 @@ export function DashboardView({
         balance: d.balance,
         relacionPct: d.relacionPct,
       }));
+    }
+    if (modoBalanceEfectivo === 'acumulado') {
+      return datosFlujosTotalizadores
+        .filter((d) => d.deltaSalida !== null || d.deltaConsumo !== null)
+        .map((d) => ({
+          etiqueta: esUnSoloDia ? d.hora : d.etiqueta,
+          tratada: d.tratadaAcumulada,
+          consumida: d.consumidaAcumulada,
+          balance: Number((d.tratadaAcumulada - d.consumidaAcumulada).toFixed(2)),
+          relacionPct:
+            d.tratadaAcumulada > 0
+              ? Number(((d.consumidaAcumulada / d.tratadaAcumulada) * 100).toFixed(1))
+              : null,
+        }));
     }
     return datosFlujosTotalizadores
       .filter((d) => d.deltaSalida !== null || d.deltaConsumo !== null)
@@ -271,8 +322,174 @@ export function DashboardView({
     );
   }
 
+  const maxBarraHoy = Math.max(balanceHoy.resumen.prodTotal, balanceHoy.resumen.consTotal, 1);
+  const pctBarraTratadaHoy = (balanceHoy.resumen.prodTotal / maxBarraHoy) * 100;
+  const pctBarraConsumoHoy = (balanceHoy.resumen.consTotal / maxBarraHoy) * 100;
+
   return (
     <div className="space-y-6">
+      {/* Tarjeta destacada: Acumulado de hoy en lo que va del día */}
+      <section className="rounded-lg border border-slate-200 bg-white overflow-hidden">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 bg-slate-50/70 px-5 py-3">
+          <div>
+            <h2 className="text-sm font-semibold text-slate-900">
+              En lo que va de hoy ({hoyKey})
+            </h2>
+            <p className="text-xs text-slate-500">
+              {registrosHoy.length > 0
+                ? `Calculado con ${registrosHoy.length} ${registrosHoy.length === 1 ? 'registro subido' : 'registros subidos'} hoy${balanceHoy.resumen.ultimaHora ? ` · última lectura: ${balanceHoy.resumen.ultimaHora}` : ''}`
+                : 'Aún no se han subido registros el día de hoy.'}
+            </p>
+          </div>
+          {registrosHoy.length > 0 ? (
+            <button
+              type="button"
+              onClick={() => irADiaEspecifico(hoyKey)}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap shrink-0"
+            >
+              Ver gráficas de hoy
+            </button>
+          ) : ultimoDiaInfo ? (
+            <button
+              type="button"
+              onClick={() => irADiaEspecifico(ultimoDiaInfo.diaKey)}
+              className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 hover:bg-slate-50 whitespace-nowrap shrink-0"
+            >
+              Ver último día ({ultimoDiaInfo.fechaLabel})
+            </button>
+          ) : null}
+        </div>
+
+        {registrosHoy.length === 0 ? (
+          <div className="px-5 py-4 text-xs text-slate-600 flex flex-wrap items-center justify-between gap-3">
+            <span>
+              {ultimoDiaInfo
+                ? `Último día con datos cargados (${ultimoDiaInfo.diaKey}): ${ultimoDiaInfo.resumen.prodTotal.toLocaleString('es-CO', { maximumFractionDigits: 1 })} m³ tratados · ${ultimoDiaInfo.resumen.consTotal.toLocaleString('es-CO', { maximumFractionDigits: 1 })} m³ consumidos (${ultimoDiaInfo.resumen.lecturasCount} lecturas).`
+                : 'Suba el primer registro del día para calcular el agua tratada y consumida.'}
+            </span>
+          </div>
+        ) : !balanceHoy.resumen.hayDeltas ? (
+          <div className="px-5 py-4 space-y-1 text-xs text-slate-600">
+            <div className="font-medium text-slate-800">
+              Lectura inicial de totalizadores hoy:
+              {balanceHoy.resumen.ultimoTotSal !== null && (
+                <span className="ml-2 font-mono tabular-nums">
+                  Salida: {balanceHoy.resumen.ultimoTotSal.toLocaleString('es-CO')} m³
+                </span>
+              )}
+              {balanceHoy.resumen.ultimoTotCons !== null && (
+                <span className="ml-3 font-mono tabular-nums">
+                  Consumo: {balanceHoy.resumen.ultimoTotCons.toLocaleString('es-CO')} m³
+                </span>
+              )}
+            </div>
+            <p className="text-slate-500">
+              Se necesita una segunda lectura de totalizador (o un registro previo del día anterior) para calcular los m³ tratados y consumidos de hoy.
+            </p>
+          </div>
+        ) : (
+          <div className="p-5 space-y-4">
+            <div className="grid grid-cols-2 gap-4 lg:grid-cols-4">
+              <div>
+                <div className="text-xs font-medium text-slate-500">Tratada hoy (PTAP)</div>
+                <div className="mt-1 font-mono text-2xl font-bold text-emerald-700 tabular-nums">
+                  {balanceHoy.resumen.prodTotal.toLocaleString('es-CO', { maximumFractionDigits: 1 })}{' '}
+                  <span className="text-xs font-normal text-slate-500">m³</span>
+                </div>
+                {(balanceHoy.resumen.basePrevTotSal ?? balanceHoy.resumen.primerTotSal) !== null &&
+                  balanceHoy.resumen.ultimoTotSal !== null && (
+                    <div className="mt-0.5 font-mono text-[11px] text-slate-400 tabular-nums">
+                      {(balanceHoy.resumen.basePrevTotSal ?? balanceHoy.resumen.primerTotSal)!.toLocaleString('es-CO')} → {balanceHoy.resumen.ultimoTotSal.toLocaleString('es-CO')} m³
+                    </div>
+                  )}
+              </div>
+
+              <div>
+                <div className="text-xs font-medium text-slate-500">Consumida hoy (planta)</div>
+                <div className="mt-1 font-mono text-2xl font-bold text-slate-900 tabular-nums">
+                  {balanceHoy.resumen.consTotal.toLocaleString('es-CO', { maximumFractionDigits: 1 })}{' '}
+                  <span className="text-xs font-normal text-slate-500">m³</span>
+                </div>
+                {(balanceHoy.resumen.basePrevTotCons ?? balanceHoy.resumen.primerTotCons) !== null &&
+                  balanceHoy.resumen.ultimoTotCons !== null && (
+                    <div className="mt-0.5 font-mono text-[11px] text-slate-400 tabular-nums">
+                      {(balanceHoy.resumen.basePrevTotCons ?? balanceHoy.resumen.primerTotCons)!.toLocaleString('es-CO')} → {balanceHoy.resumen.ultimoTotCons.toLocaleString('es-CO')} m³
+                    </div>
+                  )}
+              </div>
+
+              <div>
+                <div className="text-xs font-medium text-slate-500">Balance de hoy (T − C)</div>
+                <div
+                  className={`mt-1 font-mono text-2xl font-bold tabular-nums ${
+                    balanceHoy.resumen.balanceTotal >= 0 ? 'text-sky-700' : 'text-red-700'
+                  }`}
+                >
+                  {balanceHoy.resumen.balanceTotal >= 0 ? '+' : ''}
+                  {balanceHoy.resumen.balanceTotal.toLocaleString('es-CO', { maximumFractionDigits: 1 })}{' '}
+                  <span className="text-xs font-normal text-slate-500">m³</span>
+                </div>
+                <div className="mt-0.5 text-[11px] text-slate-500">
+                  {balanceHoy.resumen.balanceTotal > 0
+                    ? 'A favor en reserva'
+                    : balanceHoy.resumen.balanceTotal < 0
+                    ? 'Consumo excede lo tratado'
+                    : 'Equilibrio exacto'}
+                </div>
+              </div>
+
+              <div>
+                <div className="text-xs font-medium text-slate-500">Relación de hoy</div>
+                <div
+                  className={`mt-1 font-mono text-2xl font-bold tabular-nums ${
+                    balanceHoy.resumen.relacionGlobalPct === null
+                      ? 'text-slate-400'
+                      : balanceHoy.resumen.relacionGlobalPct <= 100
+                      ? 'text-emerald-700'
+                      : 'text-red-700'
+                  }`}
+                >
+                  {balanceHoy.resumen.relacionGlobalPct !== null
+                    ? `${balanceHoy.resumen.relacionGlobalPct.toFixed(1)}%`
+                    : '—'}
+                </div>
+                <div className="mt-0.5 text-[11px] text-slate-500">
+                  {balanceHoy.resumen.razonTexto || 'Consumo / Tratada'}
+                </div>
+              </div>
+            </div>
+
+            {/* Barras comparativas rápidas */}
+            <div className="space-y-2 border-t border-slate-100 pt-3">
+              <div className="flex items-center gap-3 text-xs">
+                <span className="w-24 shrink-0 text-slate-600 font-medium">Tratada PTAP</span>
+                <div className="h-2.5 flex-1 overflow-hidden rounded-full bg-slate-100">
+                  <div
+                    className="h-full rounded-full bg-emerald-600 transition-all duration-300"
+                    style={{ width: `${Math.min(100, Math.max(0, pctBarraTratadaHoy))}%` }}
+                  />
+                </div>
+                <span className="w-20 shrink-0 text-right font-mono font-semibold text-slate-800 tabular-nums">
+                  {balanceHoy.resumen.prodTotal.toLocaleString('es-CO', { maximumFractionDigits: 1 })} m³
+                </span>
+              </div>
+              <div className="flex items-center gap-3 text-xs">
+                <span className="w-24 shrink-0 text-slate-600 font-medium">Consumo planta</span>
+                <div className="h-2.5 flex-1 overflow-hidden rounded-full bg-slate-100">
+                  <div
+                    className="h-full rounded-full bg-slate-900 transition-all duration-300"
+                    style={{ width: `${Math.min(100, Math.max(0, pctBarraConsumoHoy))}%` }}
+                  />
+                </div>
+                <span className="w-20 shrink-0 text-right font-mono font-semibold text-slate-800 tabular-nums">
+                  {balanceHoy.resumen.consTotal.toLocaleString('es-CO', { maximumFractionDigits: 1 })} m³
+                </span>
+              </div>
+            </div>
+          </div>
+        )}
+      </section>
+
       {/* Barra de rango de tiempo */}
       <div className="rounded-lg border border-slate-200 bg-white px-4 py-3 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3">
@@ -559,6 +776,7 @@ export function DashboardView({
               ['auto', 'Automático'],
               ['dia', 'Por día'],
               ['lectura', 'Por lectura'],
+              ['acumulado', 'Acumulado'],
             ] as const).map(([val, lbl]) => (
               <button
                 key={val}
@@ -652,11 +870,19 @@ export function DashboardView({
             <div className="mb-3 flex flex-wrap items-baseline justify-between gap-2">
               <div>
                 <h3 className="text-sm font-semibold text-slate-900">
-                  Agua tratada vs. consumida ({modoBalanceEfectivo === 'dia' ? 'por día' : 'por lectura'})
+                  Agua tratada vs. consumida (
+                  {modoBalanceEfectivo === 'dia'
+                    ? 'por día'
+                    : modoBalanceEfectivo === 'acumulado'
+                    ? 'acumulado progresivo'
+                    : 'por lectura'}
+                  )
                 </h3>
                 <p className="mt-0.5 text-xs text-slate-500">
                   {modoBalanceEfectivo === 'dia'
                     ? `${datosBalanceDiario.length} día(s) con datos de totalizadores`
+                    : modoBalanceEfectivo === 'acumulado'
+                    ? `Avance acumulado en las ${serieBalanceActiva.length} lectura(s) del período`
                     : `${serieBalanceActiva.length} lectura(s) con cálculo de volumen`}
                 </p>
               </div>
